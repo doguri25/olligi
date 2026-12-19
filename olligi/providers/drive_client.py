@@ -1,0 +1,242 @@
+"""Google Drive API v3 클라이언트 래퍼 (폴더 감시, appProperties 락, _완료 리네임, 임시 공개)."""
+
+from __future__ import annotations
+
+import io
+import json
+import mimetypes
+from pathlib import Path
+from typing import Any
+
+from olligi.core.models import DriveFile, DriveFolder
+from olligi.providers.base import ProviderUnavailableError
+
+DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
+DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
+
+
+class GoogleDriveClient:
+    """Google Drive v3 REST SDK 래퍼."""
+
+    def __init__(self, client_config_json: str | None = None, token_json: str | None = None) -> None:
+        self.client_config_json = client_config_json
+        self.token_json = token_json
+        self._service: Any = None
+
+    def is_configured(self) -> bool:
+        return bool(self.token_json)
+
+    def _get_service(self) -> Any:
+        if self._service is not None:
+            return self._service
+        if not self.token_json:
+            raise ProviderUnavailableError("Google Drive OAuth 인증 토큰이 없습니다. 초기 설정을 완료하세요.")
+        try:
+            from google.auth.transport.requests import Request
+            from google.oauth2.credentials import Credentials
+            from googleapiclient.discovery import build
+        except ImportError as exc:
+            raise ProviderUnavailableError(f"Google API SDK 로드 실패: {exc}") from exc
+
+        info = json.loads(self.token_json)
+        creds = Credentials.from_authorized_user_info(info, DRIVE_SCOPES)
+        if creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+            self.token_json = creds.to_json()
+        self._service = build("drive", "v3", credentials=creds, cache_discovery=False)
+        return self._service
+
+    def run_oauth_login(self, client_config_json: str) -> str:
+        """로컬 브라우저 OAuth Desktop 인증을 수행하고 token JSON 문자열을 반환한다."""
+        from google_auth_oauthlib.flow import InstalledAppFlow
+
+        client_info = json.loads(client_config_json)
+        flow = InstalledAppFlow.from_client_config(client_info, DRIVE_SCOPES)
+        creds = flow.run_local_server(port=0, open_browser=True)
+        self.client_config_json = client_config_json
+        self.token_json = creds.to_json()
+        self._service = None
+        return self.token_json
+
+    def find_or_create_folder(self, name: str, parent_id: str | None = None) -> DriveFolder:
+        svc = self._get_service()
+        safe_name = name.replace("'", "\\'")
+        q_parts = [f"name = '{safe_name}'", f"mimeType = '{DRIVE_FOLDER_MIME}'", "trashed = false"]
+        if parent_id:
+            q_parts.append(f"'{parent_id}' in parents")
+        res = (
+            svc.files()
+            .list(q=" and ".join(q_parts), fields="files(id, name, createdTime, modifiedTime, appProperties)", pageSize=10)
+            .execute()
+        )
+        files = res.get("files", [])
+        if files:
+            f = files[0]
+            return DriveFolder(
+                id=f["id"],
+                name=f["name"],
+                created_time=f.get("createdTime", ""),
+                modified_time=f.get("modifiedTime", ""),
+                app_properties=f.get("appProperties", {}) or {},
+            )
+        meta: dict[str, Any] = {"name": name, "mimeType": DRIVE_FOLDER_MIME}
+        if parent_id:
+            meta["parents"] = [parent_id]
+        created = (
+            svc.files()
+            .create(body=meta, fields="id, name, createdTime, modifiedTime, appProperties")
+            .execute()
+        )
+        return DriveFolder(
+            id=created["id"],
+            name=created["name"],
+            created_time=created.get("createdTime", ""),
+            modified_time=created.get("modifiedTime", ""),
+            app_properties=created.get("appProperties", {}) or {},
+        )
+
+    def list_child_folders(self, parent_id: str) -> list[DriveFolder]:
+        svc = self._get_service()
+        q = f"'{parent_id}' in parents and mimeType = '{DRIVE_FOLDER_MIME}' and trashed = false"
+        folders: list[DriveFolder] = []
+        page_token: str | None = None
+        while True:
+            res = (
+                svc.files()
+                .list(
+                    q=q,
+                    fields="nextPageToken, files(id, name, createdTime, modifiedTime, appProperties)",
+                    pageSize=100,
+                    pageToken=page_token,
+                )
+                .execute()
+            )
+            for f in res.get("files", []):
+                folders.append(
+                    DriveFolder(
+                        id=f["id"],
+                        name=f["name"],
+                        created_time=f.get("createdTime", ""),
+                        modified_time=f.get("modifiedTime", ""),
+                        app_properties=f.get("appProperties", {}) or {},
+                    )
+                )
+            page_token = res.get("nextPageToken")
+            if not page_token:
+                break
+        return folders
+
+    def list_files(self, parent_id: str) -> list[DriveFile]:
+        svc = self._get_service()
+        q = f"'{parent_id}' in parents and trashed = false"
+        items: list[DriveFile] = []
+        page_token: str | None = None
+        while True:
+            res = (
+                svc.files()
+                .list(
+                    q=q,
+                    fields="nextPageToken, files(id, name, mimeType, size, createdTime, modifiedTime, parents)",
+                    pageSize=100,
+                    pageToken=page_token,
+                )
+                .execute()
+            )
+            for f in res.get("files", []):
+                items.append(
+                    DriveFile(
+                        id=f["id"],
+                        name=f["name"],
+                        mime_type=f.get("mimeType", ""),
+                        size=int(f.get("size", 0) or 0),
+                        created_time=f.get("createdTime", ""),
+                        modified_time=f.get("modifiedTime", ""),
+                        parents=f.get("parents", []) or [],
+                    )
+                )
+            page_token = res.get("nextPageToken")
+            if not page_token:
+                break
+        return items
+
+    def download_file(self, file_id: str, dest_path: Path) -> Path:
+        from googleapiclient.http import MediaIoBaseDownload
+
+        svc = self._get_service()
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        request = svc.files().get_media(fileId=file_id)
+        with io.FileIO(str(dest_path), "wb") as fh:
+            downloader = MediaIoBaseDownload(fh, request)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+        return dest_path
+
+    def upload_file(
+        self,
+        local_path: Path,
+        parent_id: str,
+        remote_name: str | None = None,
+        mime_type: str | None = None,
+    ) -> DriveFile:
+        from googleapiclient.http import MediaFileUpload
+
+        svc = self._get_service()
+        name = remote_name or local_path.name
+        mime = mime_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        media = MediaFileUpload(str(local_path), mimetype=mime, resumable=True)
+        meta = {"name": name, "parents": [parent_id]}
+        f = (
+            svc.files()
+            .create(body=meta, media_body=media, fields="id, name, mimeType, size, createdTime, modifiedTime, parents")
+            .execute()
+        )
+        return DriveFile(
+            id=f["id"],
+            name=f["name"],
+            mime_type=f.get("mimeType", mime),
+            size=int(f.get("size", 0) or 0),
+            created_time=f.get("createdTime", ""),
+            modified_time=f.get("modifiedTime", ""),
+            parents=f.get("parents", []) or [],
+        )
+
+    def update_app_properties(self, file_id: str, props: dict[str, str]) -> dict[str, str]:
+        svc = self._get_service()
+        res = (
+            svc.files()
+            .update(fileId=file_id, body={"appProperties": props}, fields="id, appProperties")
+            .execute()
+        )
+        return res.get("appProperties", {}) or {}
+
+    def rename_file(self, file_id: str, new_name: str) -> str:
+        svc = self._get_service()
+        res = svc.files().update(fileId=file_id, body={"name": new_name}, fields="id, name").execute()
+        return res.get("name", new_name)
+
+    def grant_anyone_reader(self, file_id: str) -> str:
+        svc = self._get_service()
+        res = (
+            svc.permissions()
+            .create(fileId=file_id, body={"type": "anyone", "role": "reader"}, fields="id")
+            .execute()
+        )
+        return str(res["id"])
+
+    def revoke_anyone_permissions(self, file_id: str) -> None:
+        svc = self._get_service()
+        try:
+            perms = svc.permissions().list(fileId=file_id, fields="permissions(id, type)").execute()
+            for p in perms.get("permissions", []):
+                if p.get("type") == "anyone":
+                    svc.permissions().delete(fileId=file_id, permissionId=p["id"]).execute()
+        except Exception:
+            pass
+
+    def delete_file(self, file_id: str) -> None:
+        svc = self._get_service()
+        try:
+            svc.files().delete(fileId=file_id).execute()
+        except Exception:
+            pass

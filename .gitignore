@@ -1,0 +1,34 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Packaging / Build
+build/
+dist/
+*.spec.bak
+packaging/assets/*.icns
+packaging/assets/*.ico
+packaging/assets/*.png
+packaging/debian/build/
+
+# Local runtime / Secrets
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+*.log
+config.local.json
+client_secret*.json
+token*.json
+
+# OS
+.DS_Store
+Thumbs.db

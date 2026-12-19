@@ -1,0 +1,72 @@
+# 올리기도우미 (Olligi)
+
+Google Drive 폴더에 사진과 텍스트를 올려두면 매일 **12:00 / 18:00 / 21:00 (KST 기본)** 에 자동으로 캡션 작성, 사진 템플릿 합성, 인스타그램(`@eueuruaa`) 업로드, 완료 폴더 이름 변경(`_완료`)까지 수행하는 크로스 플랫폼 데스크톱 앱입니다.
+
+- **저장소**: https://github.com/doguri25/olligi
+- **문서**: [PRD.md](PRD.md) · [TECH_SPEC.md](TECH_SPEC.md) · [GAS 배포 가이드](gas/README.md)
+
+## 주요 기능
+
+1. **Google Drive 자동 감시 & `_완료` 처리**
+   - 기본 폴더: `올리기도우미_대기열` (감시), `올리기도우미_템플릿` (공용 템플릿) — 설정에서 변경 가능
+   - `appProperties` 분산 락 + `ig_media_id` 멱등성 가드로 로컬 앱과 GAS 간 중복 게시 방지
+   - 업로드 완료 폴더 이름 뒤에 `_완료` 자동 부여 (`_보류` 폴더는 기본 무시)
+2. **예약 스케줄링 & 큐 제어**
+   - 기본: 매일 `12:00`, `18:00`, `21:00` (`Asia/Seoul`), 1회당 1개(FIFO) 순차 업로드
+   - 설정에서 시간·요일·타임존·1회 업로드 개수(N개/전체)·정렬 기준 변경 가능
+3. **캡션 참조 & AI 자동 작성 (API 우선 → Chrome 웹 Fallback)**
+   - 폴더 내 `caption.txt` > `script.txt` > 첫 `.txt` 우선 참조 (UTF-8 / CP949 자동 감지)
+   - 없으면 Gemini / Claude API로 멀티모달 생성, 키가 없거나 실패 시 로그인된 Chrome으로 `gemini.google.com` / `claude.ai` 직접 제어
+   - CAPTCHA / 2FA / 로그인 만료 감지 시 우회하지 않고 안전하게 일시 정지 후 사용자 확인 알림
+4. **3단계 템플릿 자동 판단 & 3가지 합성 모드**
+   - 탐색 순서: ① 폴더 내 `template.*` / `template/` → ② `올리기도우미_템플릿` 공용 폴더 → ③ AI 생성(불가 시 내장 미니멀 프레임)
+   - **Mode 1 (기본)**: PNG 프레임/오버레이 + 텍스트 합성
+   - **Mode 2 (설정 전환)**: 카드뉴스형 레이아웃
+   - **Mode 3 (설정 전환)**: 비율 보정(블러/단색 패딩) + 워터마크/프레임 단순 합성
+5. **게시물 유형 지원**
+   - 기본: 단일 이미지(`IMAGE`) + 캐러셀(`CAROUSEL`, 최대 10장)
+   - 설정 토글: 릴스(`REELS`, MP4/MOV) 지원
+6. **하이브리드 실행 (Meta Instagram Graph API + Google Apps Script + Chrome CDP)**
+   - Meta 개발자 앱/토큰 초기 설정, 60일 토큰 갱신, GAS 배포 보조는 로그인된 Chrome으로 지원
+   - 실제 업로드는 Meta Graph API + GAS 15분 폴링 백업 트리거로 안정 실행 (PC 전원 OFF 시 `READY` 폴더 자동 게시)
+   - 선택형 임시 호스팅: Drive 임시 공개(기본) 또는 Cloudflare R2 / AWS S3 / GCS HMAC 버킷
+7. **크로스 플랫폼 설치 패키지**
+   - macOS Apple Silicon (`arm64`): `Olligi-macos-arm64.dmg`
+   - Windows (`x64`): `Olligi-Setup-win-x64.exe`
+   - Debian Linux (`amd64`): `olligi_1.0.0_amd64.deb`
+
+## 개발 환경 실행
+
+```bash
+# 1. 의존성 설치 (Playwright 브라우저는 시스템 Chrome 사용으로 다운로드 생략)
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 uv sync --dev
+
+# 2. 자가 점검 (GUI 없이 핵심 모듈 검증)
+uv run olligi --self-check
+
+# 3. 테스트 실행
+uv run pytest -v
+
+# 4. 앱 실행
+uv run olligi
+```
+
+## 빌드
+
+```bash
+# macOS Apple Silicon (.app / .dmg)
+bash packaging/macos/build_dmg.sh
+
+# Windows x64 (.exe) — PowerShell
+./packaging/windows/build_win.ps1
+
+# Debian Linux amd64 (.deb)
+bash packaging/debian/build_deb.sh
+```
+
+태그(`v*`)를 푸시하면 GitHub Actions가 macOS Apple Silicon / Windows x64 / Debian amd64 빌드를 자동으로 수행하고 Release에 첨부합니다.
+
+## 보안
+
+- 모든 API 키, Meta Access Token, Google OAuth 토큰, GAS HMAC 시크릿은 `config.json`이 아닌 **OS Keyring**(macOS Keychain / Windows Credential Manager / libsecret)에 저장됩니다.
+- 로그 출력 시 민감 토큰 패턴은 자동으로 `***REDACTED***`로 마스킹됩니다.

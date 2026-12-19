@@ -1,0 +1,80 @@
+{
+  "version": "1.0",
+  "safety_guard": {
+    "login_url_patterns": [
+      "accounts.google.com",
+      "claude.ai/login",
+      "www.facebook.com/login",
+      "facebook.com/checkpoint"
+    ],
+    "captcha_selectors": [
+      "iframe[src*='recaptcha']",
+      "iframe[src*='hcaptcha']",
+      "iframe[src*='turnstile']",
+      "div.g-recaptcha",
+      "div.cf-turnstile"
+    ],
+    "challenge_keywords": [
+      "verify you are human",
+      "robot check",
+      "로봇이 아닙니다",
+      "보안 확인",
+      "2단계 인증",
+      "two-factor authentication"
+    ]
+  },
+  "gemini_web": {
+    "url": "https://gemini.google.com/app",
+    "prompt_input": [
+      "div.ql-editor[contenteditable='true']",
+      "rich-textarea div[contenteditable='true']",
+      "textarea[aria-label]"
+    ],
+    "send_button": [
+      "button[aria-label*='Send']",
+      "button[aria-label*='보내기']",
+      "button.send-button"
+    ],
+    "file_input": [
+      "input[type='file']"
+    ],
+    "response_blocks": [
+      "message-content .markdown",
+      "model-response message-content",
+      ".response-container-content"
+    ],
+    "generated_images": [
+      "model-response img[src^='https://lh3.googleusercontent.com']",
+      "generated-image img",
+      "model-response img"
+    ]
+  },
+  "claude_web": {
+    "url": "https://claude.ai/new",
+    "prompt_input": [
+      "div[contenteditable='true'].ProseMirror",
+      "fieldset div[contenteditable='true']",
+      "textarea"
+    ],
+    "send_button": [
+      "button[aria-label='Send message']",
+      "button[aria-label*='메시지 보내기']",
+      "button[aria-label*='Send']"
+    ],
+    "file_input": [
+      "input[type='file']"
+    ],
+    "response_blocks": [
+      "div[data-is-streaming='false'] .font-claude-message",
+      ".font-claude-response",
+      ".font-claude-message"
+    ]
+  },
+  "meta_developers": {
+    "apps_url": "https://developers.facebook.com/apps/",
+    "explorer_url": "https://developers.facebook.com/tools/explorer/"
+  },
+  "gas": {
+    "home_url": "https://script.google.com/home"
+  }
+}
