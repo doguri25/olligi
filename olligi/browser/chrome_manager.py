@@ -60,6 +60,69 @@ def detect_chrome_executable(custom_path: str = "") -> Path | None:
     return None
 
 
+def open_in_real_chrome(url: str, custom_path: str = "") -> bool:
+    """사용자가 실제 로그인 중인 기존 Google Chrome에 새 탭으로 URL을 연다 (--user-data-dir 미지정)."""
+    system = platform.system()
+    try:
+        if system == "Darwin":
+            has_chrome = (
+                Path("/Applications/Google Chrome.app").exists()
+                or (Path.home() / "Applications/Google Chrome.app").exists()
+                or detect_chrome_executable(custom_path) is not None
+            )
+            if has_chrome:
+                subprocess.Popen(
+                    ["open", "-a", "Google Chrome", url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return True
+        else:
+            chrome_bin = detect_chrome_executable(custom_path)
+            if chrome_bin is not None:
+                subprocess.Popen(
+                    [str(chrome_bin), url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=(system != "Windows"),
+                )
+                return True
+    except Exception:
+        pass
+    import webbrowser
+
+    return bool(webbrowser.open(url))
+
+
+def read_clipboard_text() -> str:
+    """백그라운드 스레드에서도 안전하게 동작하는 OS 클립보드 텍스트 읽기 유틸."""
+    system = platform.system()
+    try:
+        if system == "Darwin":
+            res = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=2.0)
+            return res.stdout if res.returncode == 0 else ""
+        if system == "Windows":
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "Get-Clipboard"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+            return res.stdout if res.returncode == 0 else ""
+        for cmd in (
+            ["wl-paste", "-n"],
+            ["xclip", "-o", "-selection", "clipboard"],
+            ["xsel", "--clipboard", "--output"],
+        ):
+            if shutil.which(cmd[0]):
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=2.0)
+                if res.returncode == 0:
+                    return res.stdout
+    except Exception:
+        pass
+    return ""
+
+
 def _playwright_env() -> dict[str, str]:
     """PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD를 제거하고 전용 설치 경로를 주입한 환경변수 dict."""
     env = dict(os.environ)
@@ -286,6 +349,9 @@ class ChromeManager:
     def ensure_connected(self, start_url: str = "about:blank") -> None:
         if not self.is_cdp_alive():
             self.launch_chrome(start_url=start_url, headless=self.config.headless_for_web_ai)
+
+    def open_in_real_chrome(self, url: str) -> bool:
+        return open_in_real_chrome(url, custom_path=self.config.executable_path)
 
     def open_url(self, url: str) -> None:
         """선택된 브라우저(내장 Chromium / 외장 Chrome)를 열어 지정 URL을 사용자에게 표시한다."""

@@ -33,7 +33,16 @@ Google Drive 폴더에 사진과 텍스트를 올려두면 매일 **12:00 / 18:0
 7. **크로스 플랫폼 설치 패키지**
    - macOS Apple Silicon (`arm64`): `Olligi-macos-arm64.dmg`
    - Windows (`x64`): `Olligi-Setup-win-x64.exe`
-   - Debian Linux (`amd64`): `olligi_1.4.0_amd64.deb`
+   - Debian Linux (`amd64`): `olligi_1.4.1_amd64.deb`
+
+## v1.4.1 주요 업데이트
+
+- **Meta · Instagram 다중 전략 계정 자동 탐색**: 정상 작동하는 토큰에서도 `연결된 Instagram Professional 계정을 찾지 못했습니다` 오류가 나던 문제를 해결했습니다.
+  - **Instagram Login API 토큰 (`IGAA...` / `IGA...` / `IGQ...`)** 지원 및 `graph.instagram.com` 자동 라우팅
+  - **Facebook Page 토큰 (`/me`)**, **`connected_instagram_account`**, **`me/accounts` 페이지네이션(`limit=100`)** 지원
+  - **비즈니스 포트폴리오 / 시스템 사용자 토큰 (`me/assigned_pages`, `me/businesses`)** 및 **`debug_token` `granular_scopes`** 자동 탐색
+  - **직접 `Instagram User ID` 입력 폴백**(`IG_USER_ID=...` 또는 간편 계정 연결 다이얼로그 선택 입력칸) 및 토큰 소유자·승인 권한 진단 메시지 추가
+- **실제 사용 중인 Google Chrome 브라우저 자동 감지**: 간편 계정 연결의 **브라우저 자동 감지** 탭이 기본적으로 기존 로그인 세션을 유지한 **사용 중인 Google Chrome**에서 Graph API Explorer를 열고, CDP/AppleScript DOM 스캔 및 복사(`Cmd+C` / `Ctrl+C`) 즉시 감지를 지원합니다.
 
 ## v1.4.0 주요 업데이트
 

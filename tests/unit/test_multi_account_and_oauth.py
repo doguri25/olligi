@@ -48,6 +48,12 @@ def test_parse_meta_credentials_blob_formats():
     assert parsed_env["app_secret"] == "mysecret"
     assert parsed_env["access_token"].startswith("EAABzzzz")
 
+    # 4) Instagram Login 토큰(IGAA...) 및 '-' / '_' 포함 토큰
+    ig_tok = "IGAAR123456_7890-abcdefGHIJKLMNOPQRSTUVWXYZ"
+    assert parse_meta_credentials_blob(ig_tok)["access_token"] == ig_tok
+    ea_dash = "EAABsbCS1iHg-BO_1234567890abcdefghij"
+    assert parse_meta_credentials_blob(ea_dash)["access_token"] == ea_dash
+
 
 @respx.mock
 def test_resolve_meta_accounts_from_token_and_exchange():
@@ -79,6 +85,190 @@ def test_resolve_meta_accounts_from_token_and_exchange():
     assert res["access_token"] == "LONG_TOK_ABC"
     assert res["expires_at"]
     assert [a["username"] for a in res["accounts"]] == ["eueuruaa", "brand_sub"]
+
+
+@respx.mock
+def test_discover_page_token_and_connected_ig_account():
+    base = "https://graph.facebook.com/v21.0"
+    respx.get(f"{base}/me/accounts").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/me").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "page_77",
+                "name": "내 페이지",
+                "connected_instagram_account": {"id": "ig_77", "username": "connected_user", "name": "연결됨"},
+            },
+        )
+    )
+    res = resolve_meta_accounts_from_token("EAABpageTOKEN12345678901234567890")
+    assert len(res["accounts"]) == 1
+    assert res["accounts"][0]["ig_user_id"] == "ig_77"
+    assert res["accounts"][0]["username"] == "connected_user"
+    assert res["accounts"][0]["page_id"] == "page_77"
+
+
+@respx.mock
+def test_discover_instagram_login_token_and_publish_routing():
+    from olligi.providers.meta_graph import MetaGraphClient
+
+    ig_base = "https://graph.instagram.com/v21.0"
+    respx.get(f"{ig_base}/me").mock(
+        return_value=httpx.Response(
+            200,
+            json={"id": "app_scoped_1", "user_id": "1784140000123", "username": "ig_login_user", "name": "IG 로그인"},
+        )
+    )
+    res = resolve_meta_accounts_from_token("IGAARloginTOKEN12345678901234567890")
+    assert res["exchanged"] is False
+    assert res["accounts"][0]["ig_user_id"] == "1784140000123"
+    assert res["accounts"][0]["username"] == "ig_login_user"
+
+    # 게시 호출도 graph.instagram.com 으로 자동 라우팅되는지 검증
+    respx.post(f"{ig_base}/1784140000123/media").mock(return_value=httpx.Response(200, json={"id": "c_1"}))
+    respx.get(f"{ig_base}/c_1").mock(return_value=httpx.Response(200, json={"status_code": "FINISHED"}))
+    respx.post(f"{ig_base}/1784140000123/media_publish").mock(return_value=httpx.Response(200, json={"id": "m_1"}))
+    respx.get(f"{ig_base}/m_1").mock(return_value=httpx.Response(200, json={"permalink": "https://ig.me/m_1"}))
+
+    client = MetaGraphClient(
+        access_token="IGAARloginTOKEN12345678901234567890",
+        ig_user_id="1784140000123",
+        sleep_fn=lambda _: None,
+    )
+    assert client.is_ig_login is True
+    pub = client.publish_single_image("https://cdn.example.com/a.jpg", "hello")
+    assert pub.ig_media_id == "m_1"
+
+
+@respx.mock
+def test_discover_business_system_user_and_granular_scopes():
+    base = "https://graph.facebook.com/v21.0"
+    ig_base = "https://graph.instagram.com/v21.0"
+
+    # 1) Business Portfolio / System User (me/businesses -> owned_instagram_accounts)
+    respx.get(f"{base}/me/accounts").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/me").mock(return_value=httpx.Response(200, json={"id": "sys_1", "name": "System User"}))
+    respx.get(f"{base}/me/assigned_pages").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/me/businesses").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "biz_1",
+                        "name": "내 비즈니스",
+                        "owned_instagram_accounts": {"data": [{"id": "ig_biz_1", "username": "biz_ig"}]},
+                    }
+                ]
+            },
+        )
+    )
+    res_biz = resolve_meta_accounts_from_token("EAABsysTOKEN12345678901234567890")
+    assert res_biz["accounts"][0]["ig_user_id"] == "ig_biz_1"
+    assert res_biz["accounts"][0]["username"] == "biz_ig"
+
+    # 2) debug_token granular_scopes (target_ids)
+    respx.reset()
+    respx.get(f"{base}/me/accounts").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/me").mock(return_value=httpx.Response(200, json={"id": "u_1", "name": "User"}))
+    respx.get(f"{base}/me/assigned_pages").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/me/businesses").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/debug_token").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "granular_scopes": [
+                        {"scope": "instagram_basic", "target_ids": ["1784149999"]},
+                    ]
+                }
+            },
+        )
+    )
+    respx.get(f"{base}/1784149999").mock(
+        return_value=httpx.Response(200, json={"id": "1784149999", "username": "granular_ig"})
+    )
+    respx.get(f"{ig_base}/me").mock(return_value=httpx.Response(400, json={"error": {"code": 100, "message": "no"}}))
+    res_gran = resolve_meta_accounts_from_token("EAABgranTOKEN12345678901234567890")
+    assert res_gran["accounts"][0]["ig_user_id"] == "1784149999"
+    assert res_gran["accounts"][0]["username"] == "granular_ig"
+
+
+@respx.mock
+def test_discover_explicit_ig_user_id_fallback():
+    base = "https://graph.facebook.com/v21.0"
+    ig_base = "https://graph.instagram.com/v21.0"
+    respx.get(f"{base}/me/accounts").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/me").mock(return_value=httpx.Response(200, json={"id": "u_2", "name": "User"}))
+    respx.get(f"{base}/me/assigned_pages").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/me/businesses").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/debug_token").mock(return_value=httpx.Response(200, json={"data": {}}))
+    respx.get(f"{ig_base}/me").mock(return_value=httpx.Response(400, json={"error": {"code": 100, "message": "no"}}))
+    respx.get(f"{base}/1784145555").mock(
+        return_value=httpx.Response(200, json={"id": "1784145555", "username": "direct_ig_user"})
+    )
+    res = resolve_meta_accounts_from_token("EAABdirectTOKEN12345678901234567890", ig_user_id="1784145555")
+    assert res["accounts"][0]["ig_user_id"] == "1784145555"
+    assert res["accounts"][0]["username"] == "direct_ig_user"
+
+
+def test_capture_token_from_real_chrome_modes(monkeypatch):
+    import threading
+
+    from olligi.browser.chrome_manager import ChromeManager
+    from olligi.browser.meta_setup import MetaSetupAssistant
+    from olligi.core.config import ChromeConfig
+    from olligi.providers.base import ProviderUnavailableError
+
+    chrome = ChromeManager(ChromeConfig())
+    assistant = MetaSetupAssistant(chrome)
+
+    opened: list[str] = []
+    monkeypatch.setattr(chrome, "is_cdp_alive", lambda timeout=1.5: False)
+    monkeypatch.setattr(chrome, "open_in_real_chrome", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(
+        chrome,
+        "run_with_page",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("run_with_page should not be called in real Chrome mode")),
+    )
+    monkeypatch.setattr("olligi.browser.meta_setup._try_read_macos_chrome_explorer_token", lambda: (None, False))
+
+    # 1) 기존 클립보드 값은 무시하고 새로 복사된 IGAA... 토큰 즉시 감지
+    stale = "EAABstaleTOKEN1111111111111111111111"
+    fresh = "IGAARfreshTOKEN222222222222222222222"
+    seq = iter([stale, stale, fresh])
+    res_clip = assistant.capture_token_from_graph_explorer(
+        timeout_seconds=5,
+        use_real_chrome=True,
+        clipboard_reader=lambda: next(seq, fresh),
+        poll_interval=0.01,
+    )
+    assert opened and "developers.facebook.com/tools/explorer" in opened[0]
+    assert res_clip == {"access_token": fresh, "source": "chrome_clipboard"}
+
+    # 2) macOS AppleScript DOM 스캔으로 EA... 토큰 직접 감지
+    ea_dom = "EAABdomTOKEN33333333333333333333333"
+    monkeypatch.setattr("olligi.browser.meta_setup._try_read_macos_chrome_explorer_token", lambda: (ea_dom, True))
+    res_dom = assistant.capture_token_from_graph_explorer(
+        timeout_seconds=5,
+        use_real_chrome=True,
+        clipboard_reader=lambda: "",
+        poll_interval=0.01,
+    )
+    assert res_dom == {"access_token": ea_dom, "source": "chrome_applescript"}
+
+    # 3) 취소 이벤트 발생 시 즉시 중단
+    cancel = threading.Event()
+    cancel.set()
+    monkeypatch.setattr("olligi.browser.meta_setup._try_read_macos_chrome_explorer_token", lambda: (None, False))
+    with pytest.raises(ProviderUnavailableError, match="취소"):
+        assistant.capture_token_from_graph_explorer(
+            timeout_seconds=5,
+            use_real_chrome=True,
+            cancel_event=cancel,
+            clipboard_reader=lambda: "",
+            poll_interval=0.01,
+        )
 
 
 @respx.mock

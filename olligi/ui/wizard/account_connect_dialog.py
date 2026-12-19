@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QDialog,
     QFormLayout,
     QFrame,
@@ -72,12 +74,13 @@ class _SmartLookupWorker(QThread):
     finished_ok = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, token: str, app_id: str, app_secret: str, api_version: str) -> None:
+    def __init__(self, token: str, app_id: str, app_secret: str, api_version: str, ig_user_id: str = "") -> None:
         super().__init__()
         self.token = token
         self.app_id = app_id
         self.app_secret = app_secret
         self.api_version = api_version
+        self.ig_user_id = ig_user_id
 
     def run(self) -> None:
         try:
@@ -85,6 +88,7 @@ class _SmartLookupWorker(QThread):
                 token=self.token,
                 app_id=self.app_id,
                 app_secret=self.app_secret,
+                ig_user_id=self.ig_user_id,
                 api_version=self.api_version,
             )
             self.finished_ok.emit(res)
@@ -95,16 +99,31 @@ class _SmartLookupWorker(QThread):
 class _ExplorerCaptureWorker(QThread):
     finished_ok = Signal(dict)
     failed = Signal(str)
+    status_changed = Signal(str)
 
-    def __init__(self, ctx: AppContext, app_id: str, app_secret: str) -> None:
+    def __init__(
+        self,
+        ctx: AppContext,
+        app_id: str,
+        app_secret: str,
+        use_real_chrome: bool = True,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
         super().__init__()
         self.ctx = ctx
         self.app_id = app_id
         self.app_secret = app_secret
+        self.use_real_chrome = use_real_chrome
+        self.cancel_event = cancel_event
 
     def run(self) -> None:
         try:
-            found = self.ctx.meta_setup.capture_token_from_graph_explorer(timeout_seconds=180)
+            found = self.ctx.meta_setup.capture_token_from_graph_explorer(
+                timeout_seconds=180,
+                use_real_chrome=self.use_real_chrome,
+                cancel_event=self.cancel_event,
+                status_callback=self.status_changed.emit,
+            )
             res = resolve_meta_accounts_from_token(
                 token=found["access_token"],
                 app_id=self.app_id,
@@ -123,6 +142,7 @@ class AccountConnectDialog(QDialog):
         super().__init__(parent)
         self.ctx = ctx
         self._flow = MetaOAuthLocalFlow()
+        self._capture_cancel = threading.Event()
         self._worker: QThread | None = None
         self._last_result: dict[str, Any] | None = None
         self.added_profiles: list[AccountProfile] = []
@@ -197,8 +217,8 @@ class AccountConnectDialog(QDialog):
         lay = QVBoxLayout(w)
         lay.setSpacing(8)
         hint = QLabel(
-            "토큰 1개(EA...)만 붙여넣어도 IG User ID·계정명·연결 페이지를 자동 조회합니다.\n"
-            "JSON이나 .env(APP_ID=..., APP_SECRET=..., TOKEN=...) 전체를 그대로 붙여넣어도 자동 파싱합니다."
+            "Meta/Page/System User 토큰(EA...) 또는 Instagram Login 토큰(IG...) 1개만 붙여넣어도 계정을 자동 조회합니다.\n"
+            "JSON이나 .env(APP_ID=..., APP_SECRET=..., TOKEN=..., IG_USER_ID=...) 전체를 붙여넣어도 자동 파싱합니다."
         )
         hint.setObjectName("MutedText")
         hint.setWordWrap(True)
@@ -206,11 +226,15 @@ class AccountConnectDialog(QDialog):
 
         self.ed_blob = QPlainTextEdit()
         self.ed_blob.setPlaceholderText(
-            "예시 1) EAABsbCS1iHg...\n"
-            "예시 2) APP_ID=123456789\nAPP_SECRET=abcdef...\nACCESS_TOKEN=EAAB..."
+            "예시 1) EAABsbCS1iHg... 또는 IGAA...\n"
+            "예시 2) APP_ID=123456789\nAPP_SECRET=abcdef...\nACCESS_TOKEN=EAAB...\nIG_USER_ID=17841400000000000"
         )
         self.ed_blob.setMaximumHeight(110)
         lay.addWidget(self.ed_blob)
+
+        self.ed_smart_ig_id = QLineEdit()
+        self.ed_smart_ig_id.setPlaceholderText("Instagram User ID (선택 · 자동 조회가 안 될 때만 숫자 ID 입력)")
+        lay.addWidget(self.ed_smart_ig_id)
 
         row = QHBoxLayout()
         theme = self.ctx.config.ui.theme
@@ -291,15 +315,22 @@ class AccountConnectDialog(QDialog):
         lay.setSpacing(10)
         info = QLabel(
             "Redirect URI 설정이 번거롭다면 이 방법을 사용하세요.\n"
-            "아래 버튼을 누르면 Graph API Explorer가 열립니다. 화면에서 'Generate Access Token'을 클릭하기만 하면\n"
-            "앱이 토큰을 자동으로 감지해 연결된 인스타그램 계정 목록을 불러옵니다."
+            "실제 사용 중인 Google Chrome(기존 Meta 로그인 유지)에서 Graph API Explorer를 엽니다.\n"
+            "토큰을 생성하면 페이지에서 자동 감지(CDP/AppleScript)하거나 복사(Cmd+C / Ctrl+C) 즉시 인식합니다."
         )
         info.setObjectName("MutedText")
         info.setWordWrap(True)
         lay.addWidget(info)
 
+        form = QFormLayout()
+        self.cb_capture_browser = QComboBox()
+        self.cb_capture_browser.addItem("사용 중인 Google Chrome (권장 · 기존 로그인 유지)", True)
+        self.cb_capture_browser.addItem("Playwright 내장 브라우저 (별도 세션)", False)
+        form.addRow("실행 브라우저", self.cb_capture_browser)
+        lay.addLayout(form)
+
         row = QHBoxLayout()
-        btn_capture = QPushButton("  Graph Explorer 열고 토큰 자동 감지")
+        btn_capture = QPushButton("  Google Chrome 열고 토큰 자동 감지")
         btn_capture.setObjectName("PrimaryBtn")
         btn_capture.setIcon(svg_icon("browser", "#ffffff", 18))
         btn_capture.setIconSize(QSize(18, 18))
@@ -332,16 +363,22 @@ class AccountConnectDialog(QDialog):
         parsed = parse_meta_credentials_blob(self.ed_blob.toPlainText())
         token = parsed.get("access_token", "")
         if not token:
-            QMessageBox.information(self, "토큰 필요", "붙여넣은 내용에서 Meta 액세스 토큰(EA...)을 찾지 못했습니다.")
+            QMessageBox.information(
+                self,
+                "토큰 필요",
+                "붙여넣은 내용에서 Meta/Instagram 액세스 토큰(EA... 또는 IG...)을 찾지 못했습니다.",
+            )
             return
         app_id = parsed.get("app_id") or self.ed_oauth_app_id.text().strip()
         app_secret = parsed.get("app_secret") or self.ed_oauth_secret.text().strip()
+        ig_user_id = parsed.get("ig_user_id") or self.ed_smart_ig_id.text().strip()
         self._set_status("계정 조회 중…", "info")
         self._worker = _SmartLookupWorker(
             token=token,
             app_id=app_id,
             app_secret=app_secret,
             api_version=self.ctx.config.instagram.graph_api_version,
+            ig_user_id=ig_user_id,
         )
         self._worker.finished_ok.connect(self._on_accounts_found)
         self._worker.failed.connect(self._on_error)
@@ -367,21 +404,31 @@ class AccountConnectDialog(QDialog):
         self._worker.start()
 
     def _start_explorer_capture(self) -> None:
+        self._capture_cancel.clear()
         self._set_status("Explorer 토큰 생성 감지 중…", "info")
-        self.btn_cancel_op.setEnabled(False)
+        self.btn_cancel_op.setEnabled(True)
         self._worker = _ExplorerCaptureWorker(
             ctx=self.ctx,
             app_id=self.ed_oauth_app_id.text().strip(),
             app_secret=self.ed_oauth_secret.text().strip(),
+            use_real_chrome=bool(self.cb_capture_browser.currentData()),
+            cancel_event=self._capture_cancel,
         )
+        self._worker.status_changed.connect(lambda s: self._set_status(s, "info"))
         self._worker.finished_ok.connect(self._on_accounts_found)
         self._worker.failed.connect(self._on_error)
         self._worker.start()
 
     def _cancel_flow(self) -> None:
         self._flow.cancel()
+        self._capture_cancel.set()
         self.btn_cancel_op.setEnabled(False)
         self._set_status("취소됨", "warn")
+
+    def reject(self) -> None:
+        self._flow.cancel()
+        self._capture_cancel.set()
+        super().reject()
 
     def _on_accounts_found(self, result: dict[str, Any]) -> None:
         self.btn_cancel_op.setEnabled(False)

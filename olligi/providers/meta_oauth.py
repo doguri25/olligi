@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 
 from olligi.providers.base import OlligiError
-from olligi.providers.meta_graph import MetaGraphClient
+from olligi.providers.meta_graph import MetaGraphClient, is_instagram_login_token
 
 REQUIRED_META_SCOPES = (
     "instagram_basic",
@@ -24,7 +24,7 @@ REQUIRED_META_SCOPES = (
     "pages_read_engagement",
 )
 
-_TOKEN_RE = re.compile(r"\b(EA[A-Za-z0-9]{25,})\b")
+_TOKEN_RE = re.compile(r"\b((?:EA|IG)[A-Za-z0-9_\-]{25,})\b")
 _KEYVAL_RE = re.compile(r"^\s*([A-Za-z가-힣0-9_\- ]+?)\s*[:=]\s*[\"']?([^\"'\r\n]+?)[\"']?\s*$")
 
 
@@ -93,10 +93,11 @@ def resolve_meta_accounts_from_token(
     token: str,
     app_id: str = "",
     app_secret: str = "",
+    ig_user_id: str = "",
     api_version: str = "v21.0",
     http_client: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    """토큰 1개(+ 선택 App ID/Secret)로 장기 토큰 교환 및 연결된 모든 인스타 계정을 조회한다."""
+    """토큰 1개(+ 선택 App ID/Secret, IG User ID)로 장기 토큰 교환 및 연결된 모든 인스타 계정을 조회한다."""
     clean_token = (token or "").strip()
     if not clean_token:
         raise OlligiError("Meta 액세스 토큰이 비어 있습니다.")
@@ -105,8 +106,29 @@ def resolve_meta_accounts_from_token(
     exchanged = False
     expires_at = ""
     note = ""
+    ig_login = is_instagram_login_token(clean_token)
 
-    if app_id.strip() and app_secret.strip():
+    if ig_login:
+        if app_secret.strip():
+            try:
+                ex_client = MetaGraphClient(
+                    access_token=clean_token,
+                    ig_user_id="",
+                    api_version=api_version,
+                    http_client=http_client,
+                    max_retries=1,
+                )
+                ex = ex_client.exchange_ig_long_lived_token(app_secret.strip(), clean_token)
+                new_tok = str(ex.get("access_token") or "").strip()
+                if new_tok:
+                    active_token = new_tok
+                    exchanged = True
+                    secs = int(ex.get("expires_in", 60 * 24 * 3600) or (60 * 24 * 3600))
+                    expires_at = (datetime.now(timezone.utc) + timedelta(seconds=secs)).isoformat()
+                    note = "Instagram 60일 장기 토큰으로 자동 변환되었습니다."
+            except Exception as exc:
+                note = f"Instagram 장기 토큰 자동 변환 생략 (원본 토큰 사용): {exc}"
+    elif app_id.strip() and app_secret.strip():
         try:
             ex_client = MetaGraphClient(
                 access_token=clean_token,
@@ -133,12 +155,43 @@ def resolve_meta_accounts_from_token(
         http_client=http_client,
         max_retries=1,
     )
-    accounts = client.discover_all_ig_accounts()
-    if not accounts:
-        raise OlligiError(
-            "연결된 Instagram Professional(비즈니스/크리에이터) 계정을 찾지 못했습니다. "
-            "Facebook Page 연결 및 권한(pages_show_list, instagram_basic)을 확인해 주세요."
+    accounts = client.discover_all_ig_accounts(
+        app_id=app_id,
+        app_secret=app_secret,
+        explicit_ig_user_id=ig_user_id,
+    )
+    if not accounts and exchanged and active_token != clean_token:
+        orig_client = MetaGraphClient(
+            access_token=clean_token,
+            ig_user_id="",
+            api_version=api_version,
+            http_client=http_client,
+            max_retries=1,
         )
+        retry_accounts = orig_client.discover_all_ig_accounts(
+            app_id=app_id,
+            app_secret=app_secret,
+            explicit_ig_user_id=ig_user_id,
+        )
+        if retry_accounts:
+            accounts = retry_accounts
+            active_token = clean_token
+            exchanged = False
+            expires_at = ""
+            note = "변환된 토큰에서 계정이 보이지 않아 원본 토큰으로 연결했습니다."
+            client = orig_client
+
+    if not accounts:
+        diag = client.diagnose_token_context()
+        msg = (
+            "연결된 Instagram Professional(비즈니스/크리에이터) 계정을 찾지 못했습니다.\n"
+            "• Facebook/Meta 토큰(EA...): Facebook Page 연결 및 권한(pages_show_list, instagram_basic, business_management)을 확인해 주세요.\n"
+            "• Instagram Login 토큰(IG...): instagram_business_basic 권한을 확인해 주세요.\n"
+            "• 자동 탐색이 제한된 토큰이라면 아래 'Instagram User ID (선택)' 칸에 숫자 ID를 직접 입력하거나 IG_USER_ID=... 를 함께 붙여넣어 주세요."
+        )
+        if diag:
+            msg += f"\n\n[진단 정보] {diag}"
+        raise OlligiError(msg)
     return {
         "access_token": active_token,
         "app_id": app_id.strip(),
