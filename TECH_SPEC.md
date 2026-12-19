@@ -686,7 +686,7 @@ CREATE INDEX IF NOT EXISTS idx_logs_job_time ON publish_logs(job_id, created_at)
 
 ### 7.3 CI/CD 매트릭스 (GitHub Actions 개요)
 - Runners:
-  - `macos-14` (Apple Silicon M1/M2 네이티브 `arm64` 빌드)
+  - `macos-latest` (Apple Silicon 네이티브 `arm64` 빌드)
   - `windows-latest` (`x64` 빌드 + Inno Setup)
   - `ubuntu-24.04` (`amd64` `.deb` 빌드) 및 `ubuntu-24.04-arm` (`arm64` `.deb` 빌드)
 - 태그(`v*`) 푸시 시 `pytest` 단위 테스트 통과 후 4개 타깃 아티팩트 빌드 및 GitHub Release 자동 첨부.

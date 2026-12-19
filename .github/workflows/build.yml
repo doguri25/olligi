@@ -43,7 +43,7 @@ jobs:
   build-macos-arm64:
     name: Build macOS Apple Silicon (.dmg)
     needs: test
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
