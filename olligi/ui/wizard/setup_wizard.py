@@ -74,15 +74,30 @@ class SetupWizard(QWizard):
         return page
 
     def _meta_page(self) -> QWizardPage:
+        from olligi.ui.wizard.account_connect_dialog import AccountConnectDialog
+
         page = QWizardPage()
-        page.setTitle("2단계: Meta Developers & @eueuruaa 토큰 설정")
+        page.setTitle("2단계: Meta Developers & Instagram 계정 간편 연결")
         lay = QVBoxLayout(page)
+
+        btn_easy = QPushButton("⚡ 간편 계정 연결 마법사 열기 (1-클릭 로그인 / 토큰 붙여넣기)")
+        btn_easy.setObjectName("PrimaryBtn")
+
+        def _open_easy() -> None:
+            dlg = AccountConnectDialog(self.ctx, parent=self)
+            if dlg.exec() and dlg.added_profiles:
+                p = dlg.added_profiles[0]
+                self.ed_ig_id.setText(p.ig_user_id)
+
+        btn_easy.clicked.connect(_open_easy)
+        lay.addWidget(btn_easy)
+
         row = QHBoxLayout()
         btn_apps = QPushButton("Meta 앱 콘솔 열기")
         btn_apps.setObjectName("SecondaryBtn")
         btn_apps.clicked.connect(lambda: self._safe_open("https://developers.facebook.com/apps/"))
         btn_exp = QPushButton("Graph API Explorer 열기")
-        btn_exp.setObjectName("PrimaryBtn")
+        btn_exp.setObjectName("SecondaryBtn")
         btn_exp.clicked.connect(lambda: self._safe_open("https://developers.facebook.com/tools/explorer/"))
         row.addWidget(btn_apps)
         row.addWidget(btn_exp)

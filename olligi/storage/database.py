@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS token_state (
 
 CREATE TABLE IF NOT EXISTS direct_posts (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id          TEXT NOT NULL DEFAULT 'default',
     title               TEXT NOT NULL,
     caption_text        TEXT NOT NULL DEFAULT '',
     media_paths_json    TEXT NOT NULL,
@@ -127,4 +128,8 @@ class Database:
     def init_schema(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            # 기존 v1.1.0 DB 마이그레이션: direct_posts.account_id 컬럼 자동 추가
+            cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(direct_posts)").fetchall()}
+            if "account_id" not in cols:
+                conn.execute("ALTER TABLE direct_posts ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default'")
             conn.commit()

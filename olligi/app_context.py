@@ -9,7 +9,7 @@ from olligi.browser.claude_web import ClaudeWebProvider
 from olligi.browser.gas_deploy import GasDeployAssistant
 from olligi.browser.gemini_web import GeminiWebProvider
 from olligi.browser.meta_setup import MetaSetupAssistant
-from olligi.core.config import AppConfig, load_config, save_config
+from olligi.core.config import AccountProfile, AppConfig, load_config, save_config
 from olligi.core.pipeline import PublishPipeline
 from olligi.providers.ai_orchestrator import AIOrchestrator
 from olligi.providers.claude_api import ClaudeAPIProvider
@@ -31,6 +31,8 @@ from olligi.storage.secrets import (
     GEMINI_API_KEY,
     GOOGLE_OAUTH_CLIENT_JSON,
     GOOGLE_OAUTH_TOKEN_JSON,
+    META_APP_ID,
+    META_APP_SECRET,
     META_IG_USER_ID,
     META_LONG_LIVED_TOKEN,
     S3_ACCESS_KEY_ID,
@@ -66,6 +68,37 @@ class AppContext:
 
     def sync_direct_schedules(self) -> None:
         self.scheduler.sync_direct_posts(self.direct_repo.list_scheduled())
+
+    def get_active_account(self) -> AccountProfile:
+        return self.config.get_active_account()
+
+    def set_active_account(self, account_id: str) -> AccountProfile:
+        acc = self.config.set_active_account(account_id)
+        save_config(self.config)
+        return acc
+
+    def get_account_meta_credentials(self, account_id: str | None = None) -> dict[str, str]:
+        acc_id = account_id or self.get_active_account().id
+        acc = self.config.get_account(acc_id)
+        token = self.secrets.get_account_secret(acc_id, "meta_token", fallback_global_key=META_LONG_LIVED_TOKEN) or ""
+        ig_id = (
+            self.secrets.get_account_secret(acc_id, "ig_user_id", fallback_global_key=META_IG_USER_ID)
+            or (acc.ig_user_id if acc else "")
+            or ""
+        )
+        app_id = (
+            self.secrets.get_account_secret(acc_id, "app_id", fallback_global_key=META_APP_ID)
+            or (acc.meta_app_id if acc else "")
+            or ""
+        )
+        app_secret = self.secrets.get_account_secret(acc_id, "app_secret", fallback_global_key=META_APP_SECRET) or ""
+        return {
+            "account_id": acc_id,
+            "access_token": token,
+            "ig_user_id": ig_id,
+            "app_id": app_id,
+            "app_secret": app_secret,
+        }
 
     def save_config(self) -> None:
         save_config(self.config)
@@ -106,12 +139,11 @@ class AppContext:
             image_order=self.config.ai.image_provider_order,
         )
 
-    def build_meta_client(self) -> MetaGraphClient:
-        token = self.secrets.get(META_LONG_LIVED_TOKEN) or ""
-        ig_id = self.secrets.get(META_IG_USER_ID) or ""
+    def build_meta_client(self, account_id: str | None = None) -> MetaGraphClient:
+        creds = self.get_account_meta_credentials(account_id)
         return MetaGraphClient(
-            access_token=token,
-            ig_user_id=ig_id,
+            access_token=creds["access_token"],
+            ig_user_id=creds["ig_user_id"],
             api_version=self.config.instagram.graph_api_version,
         )
 
@@ -121,12 +153,25 @@ class AppContext:
             hmac_secret=self.secrets.get(GAS_HMAC_SECRET) or "",
         )
 
-    def build_pipeline(self) -> PublishPipeline:
+    def build_pipeline(self, account_id: str | None = None) -> PublishPipeline:
+        acc = self.config.get_account(account_id) if account_id else self.get_active_account()
+        target_id = acc.id if acc else self.get_active_account().id
+        cfg = self.config.model_copy(deep=True)
+        if acc:
+            cfg.instagram.target_username = acc.username.lstrip("@")
+            if acc.queue_folder_name:
+                cfg.drive.queue_folder_name = acc.queue_folder_name
+            if acc.queue_folder_id:
+                cfg.drive.queue_folder_id = acc.queue_folder_id
+            if acc.watermark_text:
+                cfg.template.watermark_text = acc.watermark_text
+            if acc.brand_tone:
+                cfg.ai.brand_tone = acc.brand_tone
         return PublishPipeline(
-            config=self.config,
+            config=cfg,
             drive_client=self.drive_client,
             ai_orchestrator=self.build_ai_orchestrator(),
-            meta_client_factory=self.build_meta_client,
+            meta_client_factory=lambda aid=None: self.build_meta_client(aid or target_id),
             job_repo=self.job_repo,
             log_repo=self.log_repo,
             direct_post_repo=self.direct_repo,

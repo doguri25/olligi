@@ -114,30 +114,76 @@ class MetaGraphClient:
     def verify_account(self) -> dict[str, Any]:
         return self._request("GET", self.ig_user_id, params={"fields": "id,username,name,media_count"})
 
-    def discover_ig_account(self, preferred_username: str = "eueuruaa") -> dict[str, str]:
-        """연결된 Facebook Page들 중 Instagram Business Account를 자동 탐색한다."""
-        pages = self._request("GET", "me/accounts", params={"fields": "id,name,instagram_business_account{id,username}"})
-        items = pages.get("data", [])
-        fallback: dict[str, str] | None = None
-        for page in items:
+    def discover_all_ig_accounts(self) -> list[dict[str, Any]]:
+        """해당 메타 계정의 모든 Facebook Page에 연결된 Instagram Professional 계정 목록을 반환한다."""
+        pages = self._request(
+            "GET",
+            "me/accounts",
+            params={
+                "fields": "id,name,instagram_business_account{id,username,name,followers_count,profile_picture_url}"
+            },
+        )
+        accounts: list[dict[str, Any]] = []
+        seen_ig: set[str] = set()
+        for page in pages.get("data", []):
             ig = page.get("instagram_business_account")
             if not ig or not ig.get("id"):
                 continue
-            info = {
-                "page_id": str(page.get("id", "")),
-                "page_name": str(page.get("name", "")),
-                "ig_user_id": str(ig["id"]),
-                "username": str(ig.get("username", "")),
+            ig_id = str(ig["id"])
+            if ig_id in seen_ig:
+                continue
+            seen_ig.add(ig_id)
+            accounts.append(
+                {
+                    "page_id": str(page.get("id", "")),
+                    "page_name": str(page.get("name", "")),
+                    "ig_user_id": ig_id,
+                    "username": str(ig.get("username", "")),
+                    "name": str(ig.get("name", "")),
+                    "followers_count": int(ig.get("followers_count", 0) or 0),
+                    "profile_picture_url": str(ig.get("profile_picture_url", "")),
+                }
+            )
+        return accounts
+
+    def discover_ig_account(self, preferred_username: str = "eueuruaa") -> dict[str, str]:
+        """연결된 Facebook Page들 중 Instagram Business Account를 자동 탐색한다."""
+        items = self.discover_all_ig_accounts()
+        fallback: dict[str, str] | None = None
+        for info in items:
+            row = {
+                "page_id": info["page_id"],
+                "page_name": info["page_name"],
+                "ig_user_id": info["ig_user_id"],
+                "username": info["username"],
             }
-            if info["username"].lower() == preferred_username.lower():
-                return info
+            if row["username"].lower() == preferred_username.lower():
+                return row
             if fallback is None:
-                fallback = info
+                fallback = row
         if fallback:
             return fallback
         raise OlligiError(
             "연결된 Instagram Professional(비즈니스/크리에이터) 계정을 찾을 수 없습니다. "
             "Facebook Page와 Instagram 계정 연결 상태를 확인하세요."
+        )
+
+    def exchange_code_for_token(
+        self,
+        app_id: str,
+        app_secret: str,
+        redirect_uri: str,
+        code: str,
+    ) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            "oauth/access_token",
+            params={
+                "client_id": app_id,
+                "client_secret": app_secret,
+                "redirect_uri": redirect_uri,
+                "code": code,
+            },
         )
 
     def exchange_long_lived_token(self, app_id: str, app_secret: str, short_lived_token: str) -> dict[str, Any]:

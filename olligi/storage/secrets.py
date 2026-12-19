@@ -21,6 +21,12 @@ GAS_HMAC_SECRET = "gas_hmac_secret"
 S3_ACCESS_KEY_ID = "s3_access_key_id"
 S3_SECRET_ACCESS_KEY = "s3_secret_access_key"
 
+ACCOUNT_SECRET_FIELDS = ("meta_token", "ig_user_id", "app_id", "app_secret")
+
+
+def account_secret_key(account_id: str, field: str) -> str:
+    return f"acc:{account_id}:{field}"
+
 _REDACT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bEA[A-Za-z0-9]{20,}\b"), "***REDACTED_META_TOKEN***"),
     (re.compile(r"\bAIza[A-Za-z0-9_-]{20,}\b"), "***REDACTED_GEMINI_KEY***"),
@@ -113,6 +119,26 @@ class SecretStore:
     def has(self, key: str) -> bool:
         val = self.get(key)
         return bool(val and val.strip())
+
+    def get_account_secret(
+        self,
+        account_id: str,
+        field: str,
+        fallback_global_key: str | None = None,
+    ) -> str | None:
+        val = self.get(account_secret_key(account_id, field))
+        if val:
+            return val
+        if fallback_global_key and account_id == "default":
+            return self.get(fallback_global_key)
+        return None
+
+    def set_account_secret(self, account_id: str, field: str, value: str) -> None:
+        self.set(account_secret_key(account_id, field), value)
+
+    def delete_account_secrets(self, account_id: str) -> None:
+        for field in ACCOUNT_SECRET_FIELDS:
+            self.delete(account_secret_key(account_id, field))
 
     def snapshot_status(self) -> dict[str, bool]:
         keys = [

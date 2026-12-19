@@ -263,6 +263,7 @@ class DirectPostRepository:
         scheduled_at: str | None = None,
         sync_to_drive: bool = False,
         status: str = "SCHEDULED",
+        account_id: str = "default",
     ) -> int:
         now = _utc_now()
         paths_json = json.dumps(media_paths, ensure_ascii=False)
@@ -270,11 +271,12 @@ class DirectPostRepository:
             cur = conn.execute(
                 """
                 INSERT INTO direct_posts (
-                    title, caption_text, media_paths_json, media_type, compose_mode, aspect_ratio,
+                    account_id, title, caption_text, media_paths_json, media_type, compose_mode, aspect_ratio,
                     template_path, headline_text, scheduled_at, sync_to_drive, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    account_id or "default",
                     title.strip() or "직접 작성 게시물",
                     caption_text,
                     paths_json,
@@ -359,7 +361,7 @@ class DirectPostRepository:
         if not fields:
             return
         allowed = {
-            "title", "caption_text", "media_paths_json", "media_type", "compose_mode",
+            "account_id", "title", "caption_text", "media_paths_json", "media_type", "compose_mode",
             "aspect_ratio", "template_path", "headline_text", "scheduled_at", "sync_to_drive", "status",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}

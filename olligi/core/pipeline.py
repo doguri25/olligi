@@ -698,7 +698,11 @@ class PublishPipeline:
                 public_urls.append(url)
                 cleanup_handles.append(handle)
 
-            meta = self.meta_client_factory()
+            post_account_id = str(post.get("account_id") or "default")
+            try:
+                meta = self.meta_client_factory(post_account_id)
+            except TypeError:
+                meta = self.meta_client_factory()
             if media_type == MediaType.REELS:
                 pub_res = meta.publish_reels(public_urls[0], caption_text)
             elif media_type == MediaType.CAROUSEL:

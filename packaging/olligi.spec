@@ -100,8 +100,8 @@ if system == "Darwin":
         info_plist={
             "CFBundleName": "올리기도우미",
             "CFBundleDisplayName": "올리기도우미",
-            "CFBundleShortVersionString": "1.1.0",
-            "CFBundleVersion": "1.1.0",
+            "CFBundleShortVersionString": "1.2.0",
+            "CFBundleVersion": "1.2.0",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "12.0",
         },

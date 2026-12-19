@@ -7,6 +7,7 @@ from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -29,6 +30,7 @@ from olligi.ui.views.logs_view import LogsView
 from olligi.ui.views.queue_view import QueueView
 from olligi.ui.views.settings_view import SettingsView
 from olligi.ui.views.template_studio_view import TemplateStudioView
+from olligi.ui.wizard.account_connect_dialog import AccountConnectDialog
 from olligi.ui.wizard.setup_wizard import open_setup_wizard
 from olligi.version import APP_NAME, APP_VERSION
 
@@ -123,11 +125,20 @@ class MainWindow(QMainWindow):
         sb_lay.addLayout(brand_row)
         sb_lay.addSpacing(10)
 
-        self.account_pill = QLabel(f"@{ctx.config.instagram.target_username}")
-        self.account_pill.setObjectName("AccountPill")
-        self.account_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sb_lay.addWidget(self.account_pill)
-        sb_lay.addSpacing(12)
+        acc_row = QHBoxLayout()
+        acc_row.setSpacing(6)
+        self.account_combo = QComboBox()
+        self.account_combo.currentIndexChanged.connect(self._on_account_combo_changed)
+        btn_add_acc = QPushButton("+")
+        btn_add_acc.setObjectName("ChipBtn")
+        btn_add_acc.setFixedWidth(34)
+        btn_add_acc.setToolTip("간편 계정 추가 (1-클릭 로그인 / 토큰 붙여넣기)")
+        btn_add_acc.clicked.connect(self._open_account_connect)
+        acc_row.addWidget(self.account_combo, 1)
+        acc_row.addWidget(btn_add_acc)
+        sb_lay.addLayout(acc_row)
+        sb_lay.addSpacing(10)
+        self._sync_account_combo()
 
         self.stack = QStackedWidget()
         self.dashboard_view = DashboardView(ctx)
@@ -188,7 +199,7 @@ class MainWindow(QMainWindow):
         self.dashboard_view.run_now_clicked.connect(lambda: self._run_slot(dry_run=False))
         self.dashboard_view.dry_run_clicked.connect(lambda: self._run_slot(dry_run=True))
         self.dashboard_view.open_wizard_clicked.connect(self._open_wizard)
-        self.dashboard_view.refresh_token_clicked.connect(self._open_meta_refresh)
+        self.dashboard_view.refresh_token_clicked.connect(self._open_account_connect)
         self.dashboard_view.open_compose_clicked.connect(lambda: self._navigate_to(1))
 
         self.compose_view.publish_direct_requested.connect(self._publish_direct)
@@ -233,12 +244,37 @@ class MainWindow(QMainWindow):
             app.setStyleSheet(get_stylesheet(theme))
         self.btn_theme.setText("🌙 다크 모드" if theme == "light" else "☀ 라이트 모드")
 
+    def _sync_account_combo(self) -> None:
+        self.account_combo.blockSignals(True)
+        self.account_combo.clear()
+        active_id = self.ctx.get_active_account().id
+        selected_idx = 0
+        for idx, acc in enumerate(self.ctx.config.accounts):
+            self.account_combo.addItem(acc.display_label(), acc.id)
+            if acc.id == active_id:
+                selected_idx = idx
+        self.account_combo.setCurrentIndex(selected_idx)
+        self.account_combo.blockSignals(False)
+
+    def _on_account_combo_changed(self, idx: int) -> None:
+        acc_id = self.account_combo.itemData(idx)
+        if not acc_id or acc_id == self.ctx.config.active_account_id:
+            return
+        self.ctx.set_active_account(str(acc_id))
+        self._refresh_all()
+
+    def _open_account_connect(self) -> None:
+        dlg = AccountConnectDialog(self.ctx, parent=self)
+        if dlg.exec():
+            self._refresh_all()
+
     def _refresh_all(self) -> None:
-        self.account_pill.setText(f"@{self.ctx.config.instagram.target_username}")
+        self._sync_account_combo()
         self.dashboard_view.refresh()
         self.compose_view.refresh()
         self.queue_view.refresh()
         self.logs_view.refresh()
+        self.settings_view.refresh_accounts()
         paused = self.ctx.scheduler.paused or not self.ctx.config.schedule.enabled
         self.lbl_sched_pill.setText("● 예약 일시정지" if paused else "● 예약 감시 중")
         self.lbl_sched_pill.setObjectName("BadgeWarn" if paused else "BadgeOk")

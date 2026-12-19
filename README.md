@@ -33,7 +33,15 @@ Google Drive 폴더에 사진과 텍스트를 올려두면 매일 **12:00 / 18:0
 7. **크로스 플랫폼 설치 패키지**
    - macOS Apple Silicon (`arm64`): `Olligi-macos-arm64.dmg`
    - Windows (`x64`): `Olligi-Setup-win-x64.exe`
-   - Debian Linux (`amd64`): `olligi_1.1.0_amd64.deb`
+   - Debian Linux (`amd64`): `olligi_1.2.0_amd64.deb`
+
+## v1.2.0 주요 업데이트
+
+- **다중 인스타그램 · 메타 계정 프로필**: 계정별 Keyring 분리 저장(`acc:{id}:*`), 계정별 Drive 대기열 폴더/워터마크/브랜드 톤 개별 설정, 사이드바 원클릭 계정 전환 드롭다운, **직접 작성 · 예약** 시 올릴 계정 선택.
+- **3-Way 간편 계정 연결 마법사 (`AccountConnectDialog`)**:
+  1. **스마트 붙여넣기**: 토큰 1개(`EA...`) / JSON / `.env` 텍스트만 붙여넣으면 자동 파싱 → 60일 장기 토큰 변환 → 연결된 모든 인스타 계정 자동 조회 및 체크 선택.
+  2. **1-클릭 메타 로그인**: 로컬 콜백 서버(`http://localhost:8765/callback`) + 브라우저 로그인만으로 자동 토큰 교환 및 계정 목록 선택.
+  3. **브라우저 자동 감지**: Graph API Explorer에서 토큰을 생성하면 앱이 자동 감지해 계정 조회.
 
 ## v1.1.0 주요 업데이트
 

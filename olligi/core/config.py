@@ -82,6 +82,29 @@ class InstagramConfig(BaseModel):
     over_ten_images_policy: Literal["TRUNCATE_TO_10", "SKIP_AND_ALERT"] = "TRUNCATE_TO_10"
 
 
+class AccountProfile(BaseModel):
+    """개별 인스타그램·메타 계정 프로필 (민감 토큰/시크릿은 OS Keyring에 acc:{id}:*로 분리 저장)."""
+
+    id: str
+    label: str = ""
+    username: str
+    ig_user_id: str = ""
+    page_id: str = ""
+    page_name: str = ""
+    meta_app_id: str = ""
+    queue_folder_name: str = ""
+    queue_folder_id: str = ""
+    watermark_text: str = ""
+    brand_tone: str = ""
+    token_expires_at: str = ""
+
+    def display_label(self) -> str:
+        uname = self.username.lstrip("@")
+        if self.label and self.label != uname:
+            return f"@{uname} ({self.label})"
+        return f"@{uname}"
+
+
 class DriveConfig(BaseModel):
     queue_folder_name: str = "올리기도우미_대기열"
     queue_folder_id: str = ""
@@ -183,7 +206,9 @@ class UIConfig(BaseModel):
 
 
 class AppConfig(BaseModel):
-    version: str = "1.0"
+    version: str = "1.2"
+    active_account_id: str = ""
+    accounts: list[AccountProfile] = Field(default_factory=list)
     instagram: InstagramConfig = Field(default_factory=InstagramConfig)
     drive: DriveConfig = Field(default_factory=DriveConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
@@ -195,14 +220,81 @@ class AppConfig(BaseModel):
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
 
+    def ensure_default_account(self) -> AccountProfile:
+        if not self.accounts:
+            uname = self.instagram.target_username.strip().lstrip("@") or "eueuruaa"
+            default = AccountProfile(id="default", username=uname, label="기본")
+            self.accounts.append(default)
+            self.active_account_id = "default"
+            return default
+        if not any(a.id == self.active_account_id for a in self.accounts):
+            self.active_account_id = self.accounts[0].id
+        return self.get_active_account()
+
+    def get_account(self, account_id: str) -> AccountProfile | None:
+        for acc in self.accounts:
+            if acc.id == account_id:
+                return acc
+        return None
+
+    def get_active_account(self) -> AccountProfile:
+        if not self.accounts:
+            return self.ensure_default_account()
+        found = self.get_account(self.active_account_id)
+        if found:
+            return found
+        self.active_account_id = self.accounts[0].id
+        return self.accounts[0]
+
+    def upsert_account(self, profile: AccountProfile, set_active: bool = True) -> AccountProfile:
+        profile.username = profile.username.strip().lstrip("@")
+        for idx, existing in enumerate(self.accounts):
+            if existing.id == profile.id or (
+                profile.ig_user_id and existing.ig_user_id and existing.ig_user_id == profile.ig_user_id
+            ):
+                profile.id = existing.id
+                self.accounts[idx] = profile
+                if set_active:
+                    self.set_active_account(profile.id)
+                return profile
+        self.accounts.append(profile)
+        if set_active:
+            self.set_active_account(profile.id)
+        return profile
+
+    def set_active_account(self, account_id: str) -> AccountProfile:
+        acc = self.get_account(account_id)
+        if not acc:
+            acc = self.ensure_default_account()
+        self.active_account_id = acc.id
+        self.instagram.target_username = acc.username.lstrip("@")
+        if acc.watermark_text:
+            self.template.watermark_text = acc.watermark_text
+        return acc
+
+    def remove_account(self, account_id: str) -> bool:
+        before = len(self.accounts)
+        self.accounts = [a for a in self.accounts if a.id != account_id]
+        if len(self.accounts) == before:
+            return False
+        if not self.accounts:
+            self.ensure_default_account()
+        elif self.active_account_id == account_id:
+            self.set_active_account(self.accounts[0].id)
+        return True
+
 
 def load_config(path: Path | None = None) -> AppConfig:
     """config.json을 로드하고 없으면 기본값을 반환한다."""
     cfg_path = path or get_config_path()
     if not cfg_path.exists():
-        return AppConfig()
+        cfg = AppConfig()
+        cfg.ensure_default_account()
+        return cfg
     raw = json.loads(cfg_path.read_text(encoding="utf-8"))
-    return AppConfig.model_validate(raw)
+    cfg = AppConfig.model_validate(raw)
+    cfg.ensure_default_account()
+    return cfg
 
 
 def save_config(config: AppConfig, path: Path | None = None) -> Path:

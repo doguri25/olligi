@@ -9,12 +9,15 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QTimeEdit,
     QVBoxLayout,
@@ -86,12 +89,155 @@ class SettingsView(QWidget):
         root.addLayout(top)
 
         tabs = QTabWidget()
+        tabs.addTab(self._build_accounts_tab(), "계정 관리 (다중)")
         tabs.addTab(self._build_schedule_tab(), "업로드 시간 · 큐")
         tabs.addTab(self._build_media_tab(), "게시물 · 템플릿")
         tabs.addTab(self._build_ai_tab(), "AI · 캡션")
         tabs.addTab(self._build_drive_tab(), "Google Drive")
         tabs.addTab(self._build_integration_tab(), "브라우저 · Meta · GAS · 테마")
         root.addWidget(tabs, 1)
+
+    def _build_accounts_tab(self) -> QWidget:
+        from olligi.ui.wizard.account_connect_dialog import AccountConnectDialog
+
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setSpacing(10)
+
+        top = QHBoxLayout()
+        info = QLabel("여러 인스타그램 · 메타 계정을 등록하고 활성 계정을 자유롭게 전환할 수 있습니다.")
+        info.setObjectName("MutedText")
+        btn_add = QPushButton("⚡ + 간편 계정 추가")
+        btn_add.setObjectName("PrimaryBtn")
+
+        def _open_connect() -> None:
+            dlg = AccountConnectDialog(self.ctx, parent=self)
+            if dlg.exec():
+                self.refresh_accounts()
+                self.settings_saved.emit()
+
+        btn_add.clicked.connect(_open_connect)
+        top.addWidget(info)
+        top.addStretch()
+        top.addWidget(btn_add)
+        lay.addLayout(top)
+
+        self.acc_table = QTableWidget(0, 6)
+        self.acc_table.setAlternatingRowColors(True)
+        self.acc_table.setHorizontalHeaderLabels(["@계정명", "IG User ID", "연결 페이지", "전용 드라이브 폴더", "토큰", "상태"])
+        self.acc_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.acc_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.acc_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.acc_table.itemSelectionChanged.connect(self._on_acc_select)
+        lay.addWidget(self.acc_table)
+
+        act_row = QHBoxLayout()
+        btn_activate = QPushButton("선택 계정 활성화")
+        btn_activate.setObjectName("SecondaryBtn")
+        btn_activate.clicked.connect(self._activate_selected_account)
+        btn_del = QPushButton("선택 계정 삭제")
+        btn_del.setObjectName("DangerBtn")
+        btn_del.clicked.connect(self._delete_selected_account)
+        act_row.addWidget(btn_activate)
+        act_row.addWidget(btn_del)
+        act_row.addStretch()
+        lay.addLayout(act_row)
+
+        form = QFormLayout()
+        self.ed_acc_label = QLineEdit()
+        self.ed_acc_label.setPlaceholderText("표시 별칭 (예: 브랜드계정, 서브계정)")
+        self.ed_acc_folder = QLineEdit()
+        self.ed_acc_folder.setPlaceholderText("비우면 공용 대기열 폴더 사용")
+        self.ed_acc_wm = QLineEdit()
+        self.ed_acc_wm.setPlaceholderText("예: @myaccount")
+        self.ed_acc_tone = QLineEdit()
+        self.ed_acc_tone.setPlaceholderText("비우면 기본 브랜드 톤 사용")
+        btn_upd = QPushButton("선택 계정 개별 설정 적용")
+        btn_upd.setObjectName("SecondaryBtn")
+        btn_upd.clicked.connect(self._update_selected_account_meta)
+        form.addRow("별칭", self.ed_acc_label)
+        form.addRow("전용 Drive 폴더명", self.ed_acc_folder)
+        form.addRow("계정 워터마크", self.ed_acc_wm)
+        form.addRow("계정 브랜드 톤", self.ed_acc_tone)
+        form.addRow("", btn_upd)
+        lay.addLayout(form)
+
+        self.refresh_accounts()
+        return w
+
+    def refresh_accounts(self) -> None:
+        if not hasattr(self, "acc_table"):
+            return
+        accounts = self.ctx.config.accounts
+        active_id = self.ctx.get_active_account().id
+        self.acc_table.setRowCount(len(accounts))
+        for r, acc in enumerate(accounts):
+            creds = self.ctx.get_account_meta_credentials(acc.id)
+            has_tok = "저장됨" if creds["access_token"] else "미등록"
+            status = "활성 ✓" if acc.id == active_id else "대기"
+            vals = [
+                acc.display_label(),
+                acc.ig_user_id or creds["ig_user_id"] or "-",
+                acc.page_name or "-",
+                acc.queue_folder_name or "(공용)",
+                has_tok,
+                status,
+            ]
+            for c, v in enumerate(vals):
+                self.acc_table.setItem(r, c, QTableWidgetItem(v))
+
+    def _selected_account_id(self) -> str | None:
+        rows = self.acc_table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        idx = rows[0].row()
+        if 0 <= idx < len(self.ctx.config.accounts):
+            return self.ctx.config.accounts[idx].id
+        return None
+
+    def _on_acc_select(self) -> None:
+        acc_id = self._selected_account_id()
+        acc = self.ctx.config.get_account(acc_id) if acc_id else None
+        if not acc:
+            return
+        self.ed_acc_label.setText(acc.label)
+        self.ed_acc_folder.setText(acc.queue_folder_name)
+        self.ed_acc_wm.setText(acc.watermark_text)
+        self.ed_acc_tone.setText(acc.brand_tone)
+
+    def _activate_selected_account(self) -> None:
+        acc_id = self._selected_account_id()
+        if not acc_id:
+            return
+        self.ctx.set_active_account(acc_id)
+        self.refresh_accounts()
+        self.settings_saved.emit()
+
+    def _delete_selected_account(self) -> None:
+        acc_id = self._selected_account_id()
+        if not acc_id:
+            return
+        if len(self.ctx.config.accounts) <= 1:
+            QMessageBox.information(self, "삭제 불가", "최소 1개의 계정은 유지되어야 합니다.")
+            return
+        self.ctx.secrets.delete_account_secrets(acc_id)
+        self.ctx.config.remove_account(acc_id)
+        self.ctx.save_config()
+        self.refresh_accounts()
+        self.settings_saved.emit()
+
+    def _update_selected_account_meta(self) -> None:
+        acc_id = self._selected_account_id()
+        acc = self.ctx.config.get_account(acc_id) if acc_id else None
+        if not acc:
+            return
+        acc.label = self.ed_acc_label.text().strip()
+        acc.queue_folder_name = self.ed_acc_folder.text().strip()
+        acc.watermark_text = self.ed_acc_wm.text().strip()
+        acc.brand_tone = self.ed_acc_tone.text().strip()
+        self.ctx.save_config()
+        self.refresh_accounts()
+        self.settings_saved.emit()
 
     def _build_schedule_tab(self) -> QWidget:
         w = QWidget()

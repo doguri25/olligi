@@ -12,6 +12,10 @@
 
 ## 1. 시스템 아키텍처 개요
 
+### 1.0 v1.2.0 기술 확장 요약 (2026-12-19)
+- **다중 계정 격리**: `AccountProfile` + `SecretStore.get_account_secret()` (`acc:{id}:*`, `default` 계정은 기존 글로벌 키 호환 fallback) + `direct_posts.account_id` 자동 마이그레이션(`ALTER TABLE`).
+- **3-Way Meta 연동 (`olligi/providers/meta_oauth.py`, `AccountConnectDialog`)**: `parse_meta_credentials_blob()` 파서, `resolve_meta_accounts_from_token()` 장기 토큰 교환 및 `discover_all_ig_accounts()`, `MetaOAuthLocalFlow` 루프백 `ThreadingHTTPServer` + CSRF `state` 검증, `MetaSetupAssistant.capture_token_from_graph_explorer()`.
+
 ### 1.0 v1.1.0 기술 확장 요약 (2026-12-19)
 - **브라우저 이중 엔진 (`ChromeManager`)**: `ChromeMode.BUILTIN_CHROMIUM` 추가. 런타임 내장 Chromium 설치는 `playwright._impl._driver.compute_driver_executable()`로 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD`를 제거하고 `PLAYWRIGHT_BROWSERS_PATH=~/.olligi/browsers`에 설치하며, 실행 시 `launch_persistent_context` 또는 CDP attach로 동작.
 - **직접 예약 게시 (`direct_posts`)**: SQLite `direct_posts` 테이블 + `DirectPostRepository` + `PublishPipeline.publish_direct_post()` + `CronManager.schedule_direct_post()` (`DateTrigger`, 정기 `reload()` 시 보존).

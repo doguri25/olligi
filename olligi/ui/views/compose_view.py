@@ -196,6 +196,8 @@ class ComposeView(QWidget):
         tc_lay.addWidget(self.ed_title)
 
         opt_row = QHBoxLayout()
+        self.cb_account = QComboBox()
+        self.cb_account.currentIndexChanged.connect(self._refresh_caption_preview)
         self.cb_mode = QComboBox()
         self.cb_mode.addItem("Mode 1 · PNG 프레임+텍스트", ComposeMode.MODE_1.value)
         self.cb_mode.addItem("Mode 2 · 카드뉴스 레이아웃", ComposeMode.MODE_2.value)
@@ -213,6 +215,8 @@ class ComposeView(QWidget):
         self.lbl_tpl = QLabel("기본 자동 템플릿")
         self.lbl_tpl.setObjectName("MutedText")
 
+        opt_row.addWidget(QLabel("계정"))
+        opt_row.addWidget(self.cb_account)
         opt_row.addWidget(self.cb_mode)
         opt_row.addWidget(self.cb_aspect)
         opt_row.addWidget(btn_tpl)
@@ -479,10 +483,15 @@ class ComposeView(QWidget):
         self.lbl_counter.setText(f"{len(text):,} / 2,200자 · 해시태그 {tags} / 30")
         self._refresh_caption_preview()
 
+    def _selected_account_username(self) -> str:
+        acc_id = self.cb_account.currentData()
+        acc = self.ctx.config.get_account(str(acc_id)) if acc_id else self.ctx.get_active_account()
+        return (acc.username if acc else self.ctx.config.instagram.target_username).lstrip("@")
+
     def _refresh_caption_preview(self) -> None:
         cap = self.ed_caption.toPlainText().strip() or self.ed_title.text().strip() or "캡션 미리보기…"
         shown = cap[:140] + ("…" if len(cap) > 140 else "")
-        user = self.ctx.config.instagram.target_username
+        user = self._selected_account_username()
         self.lbl_insta_user.setText(f"@{user}")
         self.lbl_preview_cap.setText(f"<b>@{user}</b> {shown}")
 
@@ -561,7 +570,9 @@ class ComposeView(QWidget):
         else:
             mtype = MediaType.IMAGE.value
 
+        target_acc_id = str(self.cb_account.currentData() or self.ctx.get_active_account().id)
         post_id = self.ctx.direct_repo.create(
+            account_id=target_acc_id,
             title=title,
             caption_text=self.ed_caption.toPlainText().strip(),
             media_paths=[str(p) for p in copied],
@@ -600,12 +611,28 @@ class ComposeView(QWidget):
             self.ed_caption.clear()
             self.clear_media()
 
+    def _sync_account_combo(self) -> None:
+        prev = self.cb_account.currentData() or self.ctx.get_active_account().id
+        self.cb_account.blockSignals(True)
+        self.cb_account.clear()
+        sel = 0
+        for idx, acc in enumerate(self.ctx.config.accounts):
+            self.cb_account.addItem(acc.display_label(), acc.id)
+            if acc.id == prev:
+                sel = idx
+        self.cb_account.setCurrentIndex(sel)
+        self.cb_account.blockSignals(False)
+
     def refresh(self) -> None:
+        self._sync_account_combo()
+        self._refresh_caption_preview()
         self._scheduled_rows = self.ctx.direct_repo.list_posts(limit=100)
         self.table.setRowCount(len(self._scheduled_rows))
         for r, row in enumerate(self._scheduled_rows):
             when = str(row.get("scheduled_at") or "")[:16].replace("T", " ")
-            vals = [when, row.get("title", ""), row.get("media_type", ""), row.get("status", "")]
+            acc = self.ctx.config.get_account(str(row.get("account_id") or "default"))
+            title_cell = f"@{acc.username} · {row.get('title', '')}" if acc else row.get("title", "")
+            vals = [when, title_cell, row.get("media_type", ""), row.get("status", "")]
             for c, v in enumerate(vals):
                 self.table.setItem(r, c, QTableWidgetItem(str(v)))
 
