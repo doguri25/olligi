@@ -232,3 +232,151 @@ class TokenStateRepository:
                 "SELECT * FROM token_state WHERE provider = ?", (provider,)
             ).fetchone()
             return dict(row) if row else None
+
+
+class DirectPostRepository:
+    """앱 내 직접 작성·예약 게시물 CRUD 리포지토리."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    @staticmethod
+    def _row_to_dict(row: Any) -> dict[str, Any]:
+        d = dict(row)
+        try:
+            d["media_paths"] = json.loads(d.get("media_paths_json") or "[]")
+        except Exception:
+            d["media_paths"] = []
+        d["sync_to_drive"] = bool(d.get("sync_to_drive", 0))
+        return d
+
+    def create(
+        self,
+        title: str,
+        caption_text: str,
+        media_paths: list[str],
+        media_type: str = "IMAGE",
+        compose_mode: str = "MODE_1",
+        aspect_ratio: str = "4:5",
+        template_path: str | None = None,
+        headline_text: str | None = None,
+        scheduled_at: str | None = None,
+        sync_to_drive: bool = False,
+        status: str = "SCHEDULED",
+    ) -> int:
+        now = _utc_now()
+        paths_json = json.dumps(media_paths, ensure_ascii=False)
+        with self.db.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO direct_posts (
+                    title, caption_text, media_paths_json, media_type, compose_mode, aspect_ratio,
+                    template_path, headline_text, scheduled_at, sync_to_drive, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    title.strip() or "직접 작성 게시물",
+                    caption_text,
+                    paths_json,
+                    media_type,
+                    compose_mode,
+                    aspect_ratio,
+                    template_path,
+                    headline_text,
+                    scheduled_at,
+                    1 if sync_to_drive else 0,
+                    status,
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def get(self, post_id: int) -> dict[str, Any] | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM direct_posts WHERE id = ?", (post_id,)).fetchone()
+            return self._row_to_dict(row) if row else None
+
+    def list_posts(self, status: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM direct_posts WHERE status = ? ORDER BY scheduled_at ASC, id DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM direct_posts ORDER BY COALESCE(scheduled_at, created_at) DESC, id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [self._row_to_dict(r) for r in rows]
+
+    def list_scheduled(self) -> list[dict[str, Any]]:
+        return self.list_posts(status="SCHEDULED", limit=500)
+
+    def count_scheduled(self) -> int:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM direct_posts WHERE status = 'SCHEDULED'"
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def count_completed(self) -> int:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM direct_posts WHERE status = 'COMPLETED'"
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def update_status(
+        self,
+        post_id: int,
+        status: str,
+        ig_media_id: str | None = None,
+        ig_permalink: str | None = None,
+        last_error: str | None = None,
+        published_at: str | None = None,
+    ) -> None:
+        safe_err = redact_text(last_error) if last_error else None
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                UPDATE direct_posts SET
+                    status = ?,
+                    ig_media_id = COALESCE(?, ig_media_id),
+                    ig_permalink = COALESCE(?, ig_permalink),
+                    last_error = ?,
+                    published_at = COALESCE(?, published_at),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (status, ig_media_id, ig_permalink, safe_err, published_at, _utc_now(), post_id),
+            )
+            conn.commit()
+
+    def update_post(self, post_id: int, **fields: Any) -> None:
+        if not fields:
+            return
+        allowed = {
+            "title", "caption_text", "media_paths_json", "media_type", "compose_mode",
+            "aspect_ratio", "template_path", "headline_text", "scheduled_at", "sync_to_drive", "status",
+        }
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if "media_paths" in fields:
+            updates["media_paths_json"] = json.dumps(fields["media_paths"], ensure_ascii=False)
+        if "sync_to_drive" in updates:
+            updates["sync_to_drive"] = 1 if updates["sync_to_drive"] else 0
+        if not updates:
+            return
+        updates["updated_at"] = _utc_now()
+        set_clause = ", ".join(f"{k} = ?" for k in updates.keys())
+        params = list(updates.values()) + [post_id]
+        with self.db.connect() as conn:
+            conn.execute(f"UPDATE direct_posts SET {set_clause} WHERE id = ?", params)
+            conn.commit()
+
+    def delete(self, post_id: int) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM direct_posts WHERE id = ?", (post_id,))
+            conn.commit()

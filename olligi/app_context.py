@@ -19,7 +19,12 @@ from olligi.providers.gemini_api import GeminiAPIProvider
 from olligi.providers.meta_graph import MetaGraphClient
 from olligi.scheduler.cron_manager import CronManager
 from olligi.storage.database import Database
-from olligi.storage.repositories import JobRepository, LogRepository, TokenStateRepository
+from olligi.storage.repositories import (
+    DirectPostRepository,
+    JobRepository,
+    LogRepository,
+    TokenStateRepository,
+)
 from olligi.storage.secrets import (
     CLAUDE_API_KEY,
     GAS_HMAC_SECRET,
@@ -40,6 +45,7 @@ class AppContext:
         self.secrets = SecretStore()
         self.db = Database()
         self.job_repo = JobRepository(self.db)
+        self.direct_repo = DirectPostRepository(self.db)
         self.log_repo = LogRepository(self.db)
         self.token_repo = TokenStateRepository(self.db)
 
@@ -55,12 +61,17 @@ class AppContext:
             on_publish_slot=self._on_scheduled_publish,
             on_prepare_slot=self._on_scheduled_prepare,
             on_token_check=self._on_token_check,
+            on_direct_post=self._on_direct_post,
         )
+
+    def sync_direct_schedules(self) -> None:
+        self.scheduler.sync_direct_posts(self.direct_repo.list_scheduled())
 
     def save_config(self) -> None:
         save_config(self.config)
         self.chrome.config = self.config.chrome
         self.scheduler.reload(self.config.schedule)
+        self.sync_direct_schedules()
 
     def build_ai_orchestrator(self) -> AIOrchestrator:
         gemini_api = GeminiAPIProvider(
@@ -118,9 +129,17 @@ class AppContext:
             meta_client_factory=self.build_meta_client,
             job_repo=self.job_repo,
             log_repo=self.log_repo,
+            direct_post_repo=self.direct_repo,
             s3_access_key=self.secrets.get(S3_ACCESS_KEY_ID),
             s3_secret_key=self.secrets.get(S3_SECRET_ACCESS_KEY),
         )
+
+    def _on_direct_post(self, post_id: int) -> None:
+        self.log_repo.add("INFO", "DIRECT", f"직접 예약 게시 실행 시작 (id={post_id})")
+        try:
+            self.build_pipeline().publish_direct_post(post_id, dry_run=False)
+        except Exception as exc:
+            self.log_repo.add("ERROR", "DIRECT", f"직접 예약 게시 오류 (id={post_id}): {exc}")
 
     def _on_scheduled_publish(self, slot_id: str) -> None:
         self.log_repo.add("INFO", "SCHEDULE", f"예약 게시 슬롯 시작 ({slot_id})")

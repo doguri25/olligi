@@ -81,8 +81,32 @@ CREATE TABLE IF NOT EXISTS token_state (
     status              TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS direct_posts (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    title               TEXT NOT NULL,
+    caption_text        TEXT NOT NULL DEFAULT '',
+    media_paths_json    TEXT NOT NULL,
+    media_type          TEXT NOT NULL DEFAULT 'IMAGE' CHECK (media_type IN ('IMAGE','CAROUSEL','REELS')),
+    compose_mode        TEXT NOT NULL DEFAULT 'MODE_1',
+    aspect_ratio        TEXT NOT NULL DEFAULT '4:5',
+    template_path       TEXT,
+    headline_text       TEXT,
+    scheduled_at        TEXT,
+    sync_to_drive       INTEGER NOT NULL DEFAULT 0,
+    status              TEXT NOT NULL DEFAULT 'SCHEDULED' CHECK (status IN (
+                            'DRAFT','SCHEDULED','PUBLISHING','COMPLETED','FAILED','CANCELLED'
+                        )),
+    ig_media_id         TEXT,
+    ig_permalink        TEXT,
+    last_error          TEXT,
+    published_at        TEXT,
+    created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_jobs_status_order ON jobs(status, queue_order, drive_created_at);
 CREATE INDEX IF NOT EXISTS idx_logs_job_time ON publish_logs(job_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_direct_posts_status_time ON direct_posts(status, scheduled_at);
 """
 
 

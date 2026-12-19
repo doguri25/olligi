@@ -1,8 +1,9 @@
-"""초기 설정 4단계 마법사 (Chrome 연결 → Meta 토큰 → Drive/GAS → AI 키)."""
+"""초기 설정 4단계 마법사 (내장/외장 브라우저 선택 → Meta 토큰 → Drive/GAS → AI 키)."""
 
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFormLayout,
     QHBoxLayout,
@@ -16,6 +17,8 @@ from PySide6.QtWidgets import (
 )
 
 from olligi.app_context import AppContext
+from olligi.browser.chrome_manager import install_builtin_browser, is_builtin_browser_installed
+from olligi.core.models import ChromeMode
 from olligi.storage.secrets import (
     CLAUDE_API_KEY,
     GEMINI_API_KEY,
@@ -29,29 +32,44 @@ class SetupWizard(QWizard):
         super().__init__(parent)
         self.ctx = ctx
         self.setWindowTitle("올리기도우미 초기 설정 마법사")
-        self.resize(620, 440)
-        self.addPage(self._chrome_page())
+        self.resize(650, 460)
+        self.addPage(self._browser_page())
         self.addPage(self._meta_page())
         self.addPage(self._drive_gas_page())
         self.addPage(self._ai_page())
 
-    def _chrome_page(self) -> QWizardPage:
+    def _browser_page(self) -> QWizardPage:
         page = QWizardPage()
-        page.setTitle("1단계: Google Chrome 연결 및 로그인")
+        page.setTitle("1단계: 브라우저 엔진 선택 (내장 / 외장)")
         lay = QVBoxLayout(page)
         info = QLabel(
-            "올리기도우미는 전용 Chrome 프로필로 Google / Meta / Gemini / Claude 세션을 안전하게 유지합니다.\n"
-            "아래 버튼을 눌러 열린 Chrome 창에서 각 서비스에 1회 로그인해 주세요.\n"
-            "(CAPTCHA나 2단계 인증이 표시되면 직접 완료해 주세요.)"
+            "Playwright 내장 브라우저(Chromium) 또는 이미 설치된 외장 Google Chrome 중 선택하세요.\n"
+            "로그인한 세션 쿠키는 전용 프로필에 안전하게 유지됩니다. (CAPTCHA/2FA는 직접 완료)"
         )
         info.setWordWrap(True)
-        btn_open = QPushButton("전용 Chrome 창 열어 로그인하기")
+        self.cb_mode = QComboBox()
+        self.cb_mode.addItem("내장 브라우저 (Playwright Chromium · 권장)", ChromeMode.BUILTIN_CHROMIUM.value)
+        self.cb_mode.addItem("외장 Google Chrome (전용 프로필)", ChromeMode.DEDICATED_PROFILE.value)
+        self.cb_mode.addItem("외장 Google Chrome (디버깅 포트 연결)", ChromeMode.ATTACH_PORT.value)
+        self.cb_mode.setCurrentIndex(max(0, self.cb_mode.findData(self.ctx.config.chrome.mode.value)))
+
+        row = QHBoxLayout()
+        btn_install = QPushButton("내장 Chromium 설치/확인")
+        btn_install.setObjectName("SecondaryBtn")
+        btn_install.clicked.connect(self._install_builtin)
+        btn_open = QPushButton("선택한 브라우저 열어 로그인")
+        btn_open.setObjectName("PrimaryBtn")
         btn_open.clicked.connect(lambda: self._safe_open("https://gemini.google.com/app"))
-        btn_launcher = QPushButton("디버깅 런처 스크립트 생성 (고급 모드)")
+        btn_launcher = QPushButton("외장 디버깅 런처 생성")
+        btn_launcher.setObjectName("SecondaryBtn")
         btn_launcher.clicked.connect(self._create_launcher)
+        row.addWidget(btn_install)
+        row.addWidget(btn_open)
+        row.addWidget(btn_launcher)
+
         lay.addWidget(info)
-        lay.addWidget(btn_open)
-        lay.addWidget(btn_launcher)
+        lay.addWidget(self.cb_mode)
+        lay.addLayout(row)
         lay.addStretch()
         return page
 
@@ -61,8 +79,10 @@ class SetupWizard(QWizard):
         lay = QVBoxLayout(page)
         row = QHBoxLayout()
         btn_apps = QPushButton("Meta 앱 콘솔 열기")
+        btn_apps.setObjectName("SecondaryBtn")
         btn_apps.clicked.connect(lambda: self._safe_open("https://developers.facebook.com/apps/"))
         btn_exp = QPushButton("Graph API Explorer 열기")
+        btn_exp.setObjectName("PrimaryBtn")
         btn_exp.clicked.connect(lambda: self._safe_open("https://developers.facebook.com/tools/explorer/"))
         row.addWidget(btn_apps)
         row.addWidget(btn_exp)
@@ -83,6 +103,7 @@ class SetupWizard(QWizard):
         page.setTitle("3단계: Google Drive & Apps Script 배포")
         lay = QVBoxLayout(page)
         btn_gas = QPushButton("script.google.com 열기")
+        btn_gas.setObjectName("SecondaryBtn")
         btn_gas.clicked.connect(lambda: self._safe_open("https://script.google.com/home"))
         self.ed_gas_url = QLineEdit(self.ctx.config.gas.web_app_url)
         self.ed_gas_url.setPlaceholderText("배포된 GAS Web App URL (https://script.google.com/macros/s/.../exec)")
@@ -96,7 +117,7 @@ class SetupWizard(QWizard):
         page = QWizardPage()
         page.setTitle("4단계: AI API 키 등록 (선택)")
         lay = QVBoxLayout(page)
-        lay.addWidget(QLabel("API 키를 비워두면 로그인된 Chrome의 Gemini / Claude 웹으로 자동 전환됩니다."))
+        lay.addWidget(QLabel("API 키를 비워두면 선택한 브라우저의 Gemini / Claude 웹으로 자동 전환됩니다."))
         form = QFormLayout()
         self.ed_gemini = QLineEdit()
         self.ed_gemini.setEchoMode(QLineEdit.EchoMode.Password)
@@ -107,17 +128,30 @@ class SetupWizard(QWizard):
         lay.addLayout(form)
         return page
 
+    def _install_builtin(self) -> None:
+        if is_builtin_browser_installed():
+            QMessageBox.information(self, "확인 완료", "Playwright 내장 Chromium이 이미 설치되어 있습니다.")
+            return
+        try:
+            exe = install_builtin_browser()
+            QMessageBox.information(self, "설치 완료", f"내장 Chromium 설치 완료:\n{exe}")
+        except Exception as exc:
+            QMessageBox.warning(self, "설치 실패", str(exc))
+
     def _safe_open(self, url: str) -> None:
+        self.ctx.config.chrome.mode = ChromeMode(self.cb_mode.currentData())
+        self.ctx.chrome.config = self.ctx.config.chrome
         try:
             self.ctx.chrome.open_url(url)
         except Exception as exc:
-            QMessageBox.warning(self, "Chrome 연결 안내", str(exc))
+            QMessageBox.warning(self, "브라우저 연결 안내", str(exc))
 
     def _create_launcher(self) -> None:
         path = self.ctx.chrome.create_debug_launcher_script()
         QMessageBox.information(self, "런처 생성 완료", f"생성 경로:\n{path}")
 
     def accept(self) -> None:
+        self.ctx.config.chrome.mode = ChromeMode(self.cb_mode.currentData())
         if self.ed_ig_id.text().strip():
             self.ctx.secrets.set(META_IG_USER_ID, self.ed_ig_id.text().strip())
         if self.ed_token.text().strip():

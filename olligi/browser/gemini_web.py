@@ -69,11 +69,7 @@ class GeminiWebProvider:
         self.guard = SafetyGuard(self.selectors)
 
     def is_available(self) -> bool:
-        from olligi.browser.chrome_manager import detect_chrome_executable
-
-        return self.chrome.is_cdp_alive() or bool(
-            detect_chrome_executable(self.chrome.config.executable_path)
-        )
+        return self.chrome.is_browser_ready()
 
     def _submit_prompt(self, page: Any, prompt: str, image_paths: list[Path]) -> int:
         cfg = self.selectors.get("gemini_web", {})

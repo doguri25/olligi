@@ -1,14 +1,15 @@
-"""매일 12:00 / 18:00 / 21:00 (설정 가능) 예약 스케줄러."""
+"""매일 12:00 / 18:00 / 21:00 정기 예약 및 앱 내 직접 지정 시각(DateTrigger) 스케줄러."""
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
-from typing import Callable
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 
 from olligi.core.config import ScheduleConfig
 
@@ -26,7 +27,7 @@ DAY_MAP = {
 
 
 class CronManager:
-    """APScheduler BackgroundScheduler 래퍼."""
+    """APScheduler BackgroundScheduler 래퍼 (정기 슬롯 + 직접 예약 DateTrigger)."""
 
     def __init__(
         self,
@@ -34,11 +35,13 @@ class CronManager:
         on_publish_slot: Callable[[str], None],
         on_prepare_slot: Callable[[str], None] | None = None,
         on_token_check: Callable[[], None] | None = None,
+        on_direct_post: Callable[[int], None] | None = None,
     ) -> None:
         self.config = schedule_config
         self.on_publish_slot = on_publish_slot
         self.on_prepare_slot = on_prepare_slot
         self.on_token_check = on_token_check
+        self.on_direct_post = on_direct_post
         self._scheduler = BackgroundScheduler()
         self._started = False
         self.paused = False
@@ -68,10 +71,13 @@ class CronManager:
             self._scheduler.resume()
 
     def reload(self, config: ScheduleConfig) -> None:
+        """정기 크론 잡만 교체하고 직접 예약(direct_post_*) 잡은 보존한다."""
         self.config = config
-        self._scheduler.remove_all_jobs()
+        for job in list(self._scheduler.get_jobs()):
+            if not job.id.startswith("direct_post_"):
+                self._scheduler.remove_job(job.id)
         if not config.enabled:
-            logger.info("스케줄러 비활성화 상태입니다.")
+            logger.info("정기 스케줄러 비활성화 상태입니다.")
             return
 
         tz = self._tz()
@@ -116,12 +122,51 @@ class CronManager:
                 replace_existing=True,
             )
 
+    def schedule_direct_post(self, post_id: int, run_at: datetime) -> None:
+        if not self.on_direct_post:
+            return
+        if run_at.tzinfo is None:
+            run_at = run_at.replace(tzinfo=self._tz())
+        self._scheduler.add_job(
+            func=lambda pid=post_id: self.on_direct_post(pid),  # type: ignore[misc]
+            trigger=DateTrigger(run_date=run_at),
+            id=f"direct_post_{post_id}",
+            misfire_grace_time=3600,
+            replace_existing=True,
+        )
+
+    def cancel_direct_post(self, post_id: int) -> None:
+        job_id = f"direct_post_{post_id}"
+        if self._scheduler.get_job(job_id) is not None:
+            self._scheduler.remove_job(job_id)
+
+    def sync_direct_posts(self, posts: list[dict[str, Any]]) -> None:
+        """DB의 SCHEDULED 상태 직접 예약 건들을 APScheduler DateTrigger와 동기화한다."""
+        for job in list(self._scheduler.get_jobs()):
+            if job.id.startswith("direct_post_"):
+                self._scheduler.remove_job(job.id)
+        now = datetime.now(timezone.utc)
+        for post in posts:
+            sched_str = post.get("scheduled_at")
+            if not sched_str or post.get("status") != "SCHEDULED":
+                continue
+            try:
+                dt = datetime.fromisoformat(str(sched_str).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=self._tz())
+                # 1시간 이상 지난 과거 건이 아니면 스케줄 등록 (misfire 유예 활용)
+                if dt >= now - timedelta(hours=1):
+                    self.schedule_direct_post(int(post["id"]), dt)
+            except Exception:
+                continue
+
     def next_run_time(self) -> datetime | None:
         if not self._started or self.paused:
             return None
         times = [
             job.next_run_time
             for job in self._scheduler.get_jobs()
-            if job.id.startswith("publish_") and job.next_run_time is not None
+            if (job.id.startswith("publish_") or job.id.startswith("direct_post_"))
+            and job.next_run_time is not None
         ]
         return min(times) if times else None

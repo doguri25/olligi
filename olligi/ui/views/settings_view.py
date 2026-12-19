@@ -1,8 +1,8 @@
-"""설정 뷰: 스케줄, 게시물 유형(릴스 토글), 템플릿 모드, AI/Keyring, Chrome, GAS, 호스팅."""
+"""설정 뷰: 시각적 업로드 시간 설정, 요일 칩, 내장/외장 브라우저 전환, 다크/라이트 테마."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QThread, QTime, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -11,15 +11,18 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMessageBox,
     QPushButton,
     QSpinBox,
     QTabWidget,
+    QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
 
 from olligi.app_context import AppContext
+from olligi.browser.chrome_manager import install_builtin_browser, is_builtin_browser_installed
 from olligi.core.models import BatchLimitMode, ChromeMode, ComposeMode, HostingStrategy, QueueSort
 from olligi.storage.secrets import (
     CLAUDE_API_KEY,
@@ -33,21 +36,47 @@ from olligi.storage.secrets import (
     S3_SECRET_ACCESS_KEY,
 )
 
+DAYS_KO = [
+    ("MON", "월"),
+    ("TUE", "화"),
+    ("WED", "수"),
+    ("THU", "목"),
+    ("FRI", "금"),
+    ("SAT", "토"),
+    ("SUN", "일"),
+]
+
+
+class BrowserInstallWorker(QThread):
+    progress = Signal(str)
+    done = Signal(bool, str)
+
+    def run(self) -> None:
+        try:
+            exe = install_builtin_browser(progress_callback=self.progress.emit)
+            self.done.emit(True, f"내장 Chromium 설치 완료:\n{exe}")
+        except Exception as exc:
+            self.done.emit(False, str(exc))
+
 
 class SettingsView(QWidget):
     settings_saved = Signal()
+    theme_changed = Signal(str)
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
+        self._install_worker: BrowserInstallWorker | None = None
+        self._schedule_times: list[str] = list(ctx.config.schedule.times)
+        self._day_buttons: dict[str, QPushButton] = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 22)
+        root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(12)
 
         top = QHBoxLayout()
         lbl = QLabel("설정")
-        lbl.setStyleSheet("font-size:20px;font-weight:700;")
+        lbl.setObjectName("PageTitle")
         top.addWidget(lbl)
         top.addStretch()
         btn_save = QPushButton("설정 저장")
@@ -57,45 +86,132 @@ class SettingsView(QWidget):
         root.addLayout(top)
 
         tabs = QTabWidget()
-        tabs.addTab(self._build_schedule_tab(), "스케줄 · 큐")
+        tabs.addTab(self._build_schedule_tab(), "업로드 시간 · 큐")
         tabs.addTab(self._build_media_tab(), "게시물 · 템플릿")
         tabs.addTab(self._build_ai_tab(), "AI · 캡션")
         tabs.addTab(self._build_drive_tab(), "Google Drive")
-        tabs.addTab(self._build_integration_tab(), "Meta · GAS · Chrome · 호스팅")
+        tabs.addTab(self._build_integration_tab(), "브라우저 · Meta · GAS · 테마")
         root.addWidget(tabs, 1)
 
     def _build_schedule_tab(self) -> QWidget:
         w = QWidget()
-        f = QFormLayout(w)
+        lay = QVBoxLayout(w)
+        lay.setSpacing(12)
         cfg = self.ctx.config.schedule
-        self.chk_sched_enabled = QCheckBox("자동 예약 실행 활성화")
+
+        self.chk_sched_enabled = QCheckBox("매일 정기 자동 업로드 스케줄러 활성화")
         self.chk_sched_enabled.setChecked(cfg.enabled)
-        self.ed_times = QLineEdit(",".join(cfg.times))
-        self.ed_tz = QLineEdit(cfg.timezone)
+        lay.addWidget(self.chk_sched_enabled)
+
+        # 시간 추가기
+        add_row = QHBoxLayout()
+        self.time_picker = QTimeEdit(QTime(12, 0))
+        self.time_picker.setDisplayFormat("HH:mm")
+        btn_add_time = QPushButton("+ 시간 추가")
+        btn_add_time.setObjectName("PrimaryBtn")
+        btn_add_time.clicked.connect(self._add_selected_time)
+        btn_del_time = QPushButton("선택 시간 삭제")
+        btn_del_time.setObjectName("DangerBtn")
+        btn_del_time.clicked.connect(self._remove_selected_time)
+        add_row.addWidget(QLabel("업로드 시각"))
+        add_row.addWidget(self.time_picker)
+        add_row.addWidget(btn_add_time)
+        add_row.addWidget(btn_del_time)
+        add_row.addStretch()
+        lay.addLayout(add_row)
+
+        # 빠른 프리셋
+        preset_row = QHBoxLayout()
+        preset_row.addWidget(QLabel("빠른 프리셋:"))
+        for label, times in [
+            ("기본 12/18/21시", ["12:00", "18:00", "21:00"]),
+            ("아침·저녁 09/18시", ["09:00", "18:00"]),
+            ("점심·저녁 12/20시", ["12:00", "20:00"]),
+        ]:
+            bp = QPushButton(label)
+            bp.setObjectName("ChipBtn")
+            bp.clicked.connect(lambda _=False, ts=times: self._apply_time_preset(ts))
+            preset_row.addWidget(bp)
+        preset_row.addStretch()
+        lay.addLayout(preset_row)
+
+        self.time_list = QListWidget()
+        self.time_list.setMaximumHeight(115)
+        lay.addWidget(self.time_list)
+        self._refresh_time_list()
+
+        # 요일 토글 버튼
+        day_row = QHBoxLayout()
+        day_row.addWidget(QLabel("실행 요일"))
+        active_set = {d.upper() for d in cfg.active_days}
+        for code, ko in DAYS_KO:
+            btn = QPushButton(ko)
+            btn.setObjectName("DayChip")
+            btn.setCheckable(True)
+            btn.setChecked(code in active_set)
+            self._day_buttons[code] = btn
+            day_row.addWidget(btn)
+        day_row.addStretch()
+        lay.addLayout(day_row)
+
+        # 나머지 큐 설정
+        f = QFormLayout()
+        self.cb_tz = QComboBox()
+        self.cb_tz.setEditable(True)
+        self.cb_tz.addItems(["Asia/Seoul", "UTC", "Asia/Tokyo", "America/New_York", "America/Los_Angeles"])
+        self.cb_tz.setCurrentText(cfg.timezone)
+
         self.cb_batch_mode = QComboBox()
         self.cb_batch_mode.addItem("지정 개수만 업로드 (기본 1개)", BatchLimitMode.COUNT.value)
         self.cb_batch_mode.addItem("대기 폴더 전체 일괄 업로드", BatchLimitMode.ALL.value)
         self.cb_batch_mode.setCurrentIndex(0 if cfg.batch_limit_mode == BatchLimitMode.COUNT else 1)
+
         self.sp_batch_count = QSpinBox()
         self.sp_batch_count.setRange(1, 50)
         self.sp_batch_count.setValue(cfg.batch_limit_count)
+
         self.cb_sort = QComboBox()
         self.cb_sort.addItem("생성순 오래된 폴더 우선 (FIFO)", QueueSort.FIFO.value)
         self.cb_sort.addItem("이름 오름차순", QueueSort.NAME_ASC.value)
         self.cb_sort.addItem("최신순 (LIFO)", QueueSort.LIFO.value)
-        idx = self.cb_sort.findData(cfg.queue_sort.value)
-        self.cb_sort.setCurrentIndex(max(0, idx))
+        self.cb_sort.setCurrentIndex(max(0, self.cb_sort.findData(cfg.queue_sort.value)))
+
         self.sp_prepare = QSpinBox()
         self.sp_prepare.setRange(0, 60)
         self.sp_prepare.setValue(cfg.prepare_minutes_before)
-        f.addRow("", self.chk_sched_enabled)
-        f.addRow("실행 시간 (쉼표 구분)", self.ed_times)
-        f.addRow("타임존", self.ed_tz)
+
+        f.addRow("타임존", self.cb_tz)
         f.addRow("1회 실행 업로드 방식", self.cb_batch_mode)
         f.addRow("1회 실행 업로드 개수", self.sp_batch_count)
         f.addRow("큐 정렬 기준", self.cb_sort)
         f.addRow("사전 준비 시각 (분 전)", self.sp_prepare)
+        lay.addLayout(f)
+        lay.addStretch()
         return w
+
+    def _refresh_time_list(self) -> None:
+        self._schedule_times = sorted(set(self._schedule_times))
+        self.time_list.clear()
+        for t in self._schedule_times:
+            self.time_list.addItem(f"⏰  매일 {t}")
+
+    def add_time_slot(self, hhmm: str) -> None:
+        if hhmm and hhmm not in self._schedule_times:
+            self._schedule_times.append(hhmm)
+            self._refresh_time_list()
+
+    def _add_selected_time(self) -> None:
+        self.add_time_slot(self.time_picker.time().toString("HH:mm"))
+
+    def _remove_selected_time(self) -> None:
+        row = self.time_list.currentRow()
+        if 0 <= row < len(self._schedule_times):
+            self._schedule_times.pop(row)
+            self._refresh_time_list()
+
+    def _apply_time_preset(self, times: list[str]) -> None:
+        self._schedule_times = list(times)
+        self._refresh_time_list()
 
     def _build_media_tab(self) -> QWidget:
         w = QWidget()
@@ -150,10 +266,10 @@ class SettingsView(QWidget):
 
         self.ed_gemini_key = QLineEdit()
         self.ed_gemini_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.ed_gemini_key.setPlaceholderText("비어두면 기존 저장값 유지 (미등록 시 Chrome Gemini 웹 사용)")
+        self.ed_gemini_key.setPlaceholderText("비어두면 기존 저장값 유지 (미등록 시 브라우저 Gemini 웹 사용)")
         self.ed_claude_key = QLineEdit()
         self.ed_claude_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.ed_claude_key.setPlaceholderText("비어두면 기존 저장값 유지 (미등록 시 Chrome Claude 웹 사용)")
+        self.ed_claude_key.setPlaceholderText("비어두면 기존 저장값 유지 (미등록 시 브라우저 Claude 웹 사용)")
 
         f.addRow("텍스트 AI 우선순위", self.ed_text_order)
         f.addRow(".txt 파일 처리 방식", self.cb_txt_post)
@@ -191,6 +307,39 @@ class SettingsView(QWidget):
     def _build_integration_tab(self) -> QWidget:
         w = QWidget()
         f = QFormLayout(w)
+
+        # 브라우저 내장/외장 선택
+        self.cb_chrome_mode = QComboBox()
+        self.cb_chrome_mode.addItem("내장 브라우저 (Playwright Chromium · 권장)", ChromeMode.BUILTIN_CHROMIUM.value)
+        self.cb_chrome_mode.addItem("외장 Google Chrome (전용 프로필)", ChromeMode.DEDICATED_PROFILE.value)
+        self.cb_chrome_mode.addItem("외장 Google Chrome (기존 디버깅 포트)", ChromeMode.ATTACH_PORT.value)
+        self.cb_chrome_mode.setCurrentIndex(
+            max(0, self.cb_chrome_mode.findData(self.ctx.config.chrome.mode.value))
+        )
+
+        br_row = QHBoxLayout()
+        self.lbl_builtin_status = QLabel()
+        self.btn_install_builtin = QPushButton("내장 Chromium 설치/확인")
+        self.btn_install_builtin.setObjectName("SecondaryBtn")
+        self.btn_install_builtin.clicked.connect(self._install_builtin)
+        btn_open_login = QPushButton("브라우저 열어 로그인")
+        btn_open_login.setObjectName("ChipBtn")
+        btn_open_login.clicked.connect(self._open_browser_login)
+        br_row.addWidget(self.lbl_builtin_status)
+        br_row.addStretch()
+        br_row.addWidget(self.btn_install_builtin)
+        br_row.addWidget(btn_open_login)
+        self._refresh_builtin_status()
+
+        self.sp_chrome_port = QSpinBox()
+        self.sp_chrome_port.setRange(1024, 65535)
+        self.sp_chrome_port.setValue(self.ctx.config.chrome.debug_port)
+
+        self.cb_theme = QComboBox()
+        self.cb_theme.addItem("라이트 스튜디오 (기본)", "light")
+        self.cb_theme.addItem("다크 스튜디오", "dark")
+        self.cb_theme.setCurrentIndex(0 if self.ctx.config.ui.theme == "light" else 1)
+
         self.ed_ig_user = QLineEdit(self.ctx.config.instagram.target_username)
         self.ed_meta_token = QLineEdit()
         self.ed_meta_token.setEchoMode(QLineEdit.EchoMode.Password)
@@ -206,16 +355,6 @@ class SettingsView(QWidget):
         self.ed_gas_secret.setEchoMode(QLineEdit.EchoMode.Password)
         self.ed_gas_secret.setPlaceholderText("GAS HMAC 시크릿 (Keyring 저장)")
 
-        self.cb_chrome_mode = QComboBox()
-        self.cb_chrome_mode.addItem("전용 Chrome 프로필 (권장)", ChromeMode.DEDICATED_PROFILE.value)
-        self.cb_chrome_mode.addItem("기존 디버깅 포트 연결", ChromeMode.ATTACH_PORT.value)
-        self.cb_chrome_mode.setCurrentIndex(
-            0 if self.ctx.config.chrome.mode == ChromeMode.DEDICATED_PROFILE else 1
-        )
-        self.sp_chrome_port = QSpinBox()
-        self.sp_chrome_port.setRange(1024, 65535)
-        self.sp_chrome_port.setValue(self.ctx.config.chrome.debug_port)
-
         self.cb_host = QComboBox()
         self.cb_host.addItem("Google Drive 임시 공개 (기본)", HostingStrategy.DRIVE_TEMP_PUBLIC.value)
         self.cb_host.addItem("S3/R2/GCS 호환 버킷 (고신뢰)", HostingStrategy.S3_COMPATIBLE.value)
@@ -230,6 +369,10 @@ class SettingsView(QWidget):
         self.ed_s3_sk = QLineEdit()
         self.ed_s3_sk.setEchoMode(QLineEdit.EchoMode.Password)
 
+        f.addRow("UI 테마", self.cb_theme)
+        f.addRow("브라우저 엔진 (내장/외장)", self.cb_chrome_mode)
+        f.addRow("내장 Chromium 상태", br_row)
+        f.addRow("CDP 디버깅 포트", self.sp_chrome_port)
         f.addRow("인스타그램 계정명", self.ed_ig_user)
         f.addRow("Instagram User ID", self.ed_meta_ig_id)
         f.addRow("Meta Long-Lived Token", self.ed_meta_token)
@@ -237,21 +380,74 @@ class SettingsView(QWidget):
         f.addRow("Meta App Secret", self.ed_meta_secret)
         f.addRow("GAS Web App URL", self.ed_gas_url)
         f.addRow("GAS HMAC Secret", self.ed_gas_secret)
-        f.addRow("Chrome 연결 모드", self.cb_chrome_mode)
-        f.addRow("Chrome 디버깅 포트", self.sp_chrome_port)
         f.addRow("임시 미디어 호스팅", self.cb_host)
-        f.addRow("S3 Endpoint URL", self.ed_s3_endpoint)
-        f.addRow("S3 Bucket", self.ed_s3_bucket)
-        f.addRow("S3 Public Base URL", self.ed_s3_public)
-        f.addRow("S3 Access Key (Keyring)", self.ed_s3_ak)
-        f.addRow("S3 Secret Key (Keyring)", self.ed_s3_sk)
+        f.addRow("S3 Endpoint / Bucket / Base", self._triple_row(self.ed_s3_endpoint, self.ed_s3_bucket, self.ed_s3_public))
+        f.addRow("S3 Access / Secret Key", self._double_row(self.ed_s3_ak, self.ed_s3_sk))
         return w
 
-    def _save(self) -> None:
+    @staticmethod
+    def _double_row(a: QWidget, b: QWidget) -> QWidget:
+        box = QWidget()
+        lay = QHBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(a)
+        lay.addWidget(b)
+        return box
+
+    @staticmethod
+    def _triple_row(a: QWidget, b: QWidget, c: QWidget) -> QWidget:
+        box = QWidget()
+        lay = QHBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(a)
+        lay.addWidget(b)
+        lay.addWidget(c)
+        return box
+
+    def _refresh_builtin_status(self) -> None:
+        if is_builtin_browser_installed():
+            self.lbl_builtin_status.setText("설치됨 ✓")
+            self.lbl_builtin_status.setObjectName("BadgeOk")
+        else:
+            self.lbl_builtin_status.setText("미설치")
+            self.lbl_builtin_status.setObjectName("BadgeWarn")
+        self.lbl_builtin_status.style().unpolish(self.lbl_builtin_status)
+        self.lbl_builtin_status.style().polish(self.lbl_builtin_status)
+
+    def _install_builtin(self) -> None:
+        if self._install_worker and self._install_worker.isRunning():
+            return
+        self.btn_install_builtin.setEnabled(False)
+        self.lbl_builtin_status.setText("설치 중…")
+        self._install_worker = BrowserInstallWorker()
+        self._install_worker.progress.connect(lambda msg: self.lbl_builtin_status.setText(msg[:38]))
+        self._install_worker.done.connect(self._on_install_done)
+        self._install_worker.start()
+
+    def _on_install_done(self, ok: bool, msg: str) -> None:
+        self.btn_install_builtin.setEnabled(True)
+        self._refresh_builtin_status()
+        if ok:
+            QMessageBox.information(self, "설치 완료", msg)
+        else:
+            QMessageBox.warning(self, "설치 실패", msg)
+
+    def _open_browser_login(self) -> None:
+        self.ctx.config.chrome.mode = ChromeMode(self.cb_chrome_mode.currentData())
+        self.ctx.config.chrome.debug_port = self.sp_chrome_port.value()
+        self.ctx.chrome.config = self.ctx.config.chrome
+        try:
+            self.ctx.chrome.open_url("https://gemini.google.com/app")
+        except Exception as exc:
+            QMessageBox.warning(self, "브라우저 실행 안내", str(exc))
+
+    def apply_to_config(self) -> str:
+        """현재 UI 입력값을 AppConfig 및 Keyring에 반영하고 저장한다 (테스트 가능하도록 팝업 분리)."""
         cfg = self.ctx.config
         cfg.schedule.enabled = self.chk_sched_enabled.isChecked()
-        cfg.schedule.times = [t.strip() for t in self.ed_times.text().split(",") if t.strip()]
-        cfg.schedule.timezone = self.ed_tz.text().strip() or "Asia/Seoul"
+        cfg.schedule.times = list(self._schedule_times)
+        cfg.schedule.active_days = [code for code, btn in self._day_buttons.items() if btn.isChecked()]
+        cfg.schedule.timezone = self.cb_tz.currentText().strip() or "Asia/Seoul"
         cfg.schedule.batch_limit_mode = BatchLimitMode(self.cb_batch_mode.currentData())
         cfg.schedule.batch_limit_count = self.sp_batch_count.value()
         cfg.schedule.queue_sort = QueueSort(self.cb_sort.currentData())
@@ -284,13 +480,14 @@ class SettingsView(QWidget):
         cfg.gas.web_app_url = self.ed_gas_url.text().strip()
         cfg.chrome.mode = ChromeMode(self.cb_chrome_mode.currentData())
         cfg.chrome.debug_port = self.sp_chrome_port.value()
+        new_theme = str(self.cb_theme.currentData())
+        cfg.ui.theme = new_theme  # type: ignore[assignment]
 
         cfg.media_hosting.strategy = HostingStrategy(self.cb_host.currentData())
         cfg.media_hosting.s3_endpoint_url = self.ed_s3_endpoint.text().strip()
         cfg.media_hosting.s3_bucket = self.ed_s3_bucket.text().strip()
         cfg.media_hosting.s3_public_base_url = self.ed_s3_public.text().strip()
 
-        # Keyring 저장 (빈 비밀번호 필드는 기존값 유지)
         if self.ed_gemini_key.text().strip():
             self.ctx.secrets.set(GEMINI_API_KEY, self.ed_gemini_key.text().strip())
             self.ed_gemini_key.clear()
@@ -318,5 +515,10 @@ class SettingsView(QWidget):
             self.ed_s3_sk.clear()
 
         self.ctx.save_config()
+        self.theme_changed.emit(new_theme)
         self.settings_saved.emit()
-        QMessageBox.information(self, "저장 완료", "설정이 저장되고 스케줄러에 반영되었습니다.")
+        return new_theme
+
+    def _save(self) -> None:
+        self.apply_to_config()
+        QMessageBox.information(self, "저장 완료", "설정이 저장되고 스케줄러·브라우저·테마에 즉시 반영되었습니다.")

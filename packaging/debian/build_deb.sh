@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 ARCH="$(dpkg --print-architecture)"
 PKG_DIR="$ROOT_DIR/packaging/debian/build/olligi_${VERSION}_${ARCH}"
 OUT_DEB="$ROOT_DIR/dist/olligi_${VERSION}_${ARCH}.deb"

@@ -1,116 +1,437 @@
-"""올리기도우미 Qt 스타일시트."""
+"""올리기도우미 (Olligi) 모던 스튜디오 Qt 스타일시트 (라이트 / 다크 테마 지원)."""
 
-APP_STYLESHEET = """
-QMainWindow, QWidget {
-    font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", sans-serif;
+from __future__ import annotations
+
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QGraphicsDropShadowEffect, QWidget
+
+
+def _tokens(theme: str) -> dict[str, str]:
+    if theme == "dark":
+        return {
+            "bg": "#0f1117",
+            "surface": "#181b24",
+            "surface_alt": "#1f2430",
+            "sidebar": "#13161f",
+            "border": "#2a3040",
+            "border_strong": "#394156",
+            "text": "#f1f5f9",
+            "text_muted": "#94a3b8",
+            "text_sub": "#cbd5e1",
+            "nav_hover": "#202636",
+            "nav_active_bg": "rgba(99, 102, 241, 0.24)",
+            "nav_active_fg": "#c7d2fe",
+            "hero_grad": "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #1e1b4b, stop:0.55 #312e81, stop:1 #4c1d95)",
+            "hero_text": "#f8fafc",
+            "hero_sub": "#c7d2fe",
+            "table_head": "#1e2330",
+            "table_alt": "#151922",
+            "drop_bg": "#141824",
+            "drop_border": "#475569",
+            "insta_bg": "#141720",
+            "ok_bg": "#064e3b",
+            "ok_fg": "#6ee7b7",
+            "info_bg": "#1e3a8a",
+            "info_fg": "#93c5fd",
+            "warn_bg": "#78350f",
+            "warn_fg": "#fcd34d",
+            "err_bg": "#7f1d1d",
+            "err_fg": "#fca5a5",
+            "chip_bg": "#232838",
+            "chip_fg": "#e2e8f0",
+            "chip_active_bg": "#6366f1",
+            "chip_active_fg": "#ffffff",
+            "scroll_handle": "#394156",
+        }
+    return {
+        "bg": "#f4f5f9",
+        "surface": "#ffffff",
+        "surface_alt": "#f8fafc",
+        "sidebar": "#ffffff",
+        "border": "#e5e7ef",
+        "border_strong": "#cbd5e1",
+        "text": "#0f172a",
+        "text_muted": "#64748b",
+        "text_sub": "#334155",
+        "nav_hover": "#f1f5f9",
+        "nav_active_bg": "#eef2ff",
+        "nav_active_fg": "#4338ca",
+        "hero_grad": "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #4f46e5, stop:0.55 #7c3aed, stop:1 #db2777)",
+        "hero_text": "#ffffff",
+        "hero_sub": "rgba(255, 255, 255, 0.88)",
+        "table_head": "#f8fafc",
+        "table_alt": "#fafbff",
+        "drop_bg": "#f8f9ff",
+        "drop_border": "#a5b4fc",
+        "insta_bg": "#ffffff",
+        "ok_bg": "#ecfdf5",
+        "ok_fg": "#047857",
+        "info_bg": "#eff6ff",
+        "info_fg": "#1d4ed8",
+        "warn_bg": "#fffbeb",
+        "warn_fg": "#b45309",
+        "err_bg": "#fef2f2",
+        "err_fg": "#b91c1c",
+        "chip_bg": "#f1f5f9",
+        "chip_fg": "#334155",
+        "chip_active_bg": "#4f46e5",
+        "chip_active_fg": "#ffffff",
+        "scroll_handle": "#cbd5e1",
+    }
+
+
+def get_stylesheet(theme: str = "light") -> str:
+    t = _tokens(theme)
+    return f"""
+QMainWindow, QWidget {{
+    font-family: "Apple SD Gothic Neo", "Pretendard", "Malgun Gothic", "Noto Sans CJK KR", sans-serif;
     font-size: 13px;
-    color: #18181b;
-    background-color: #f7f7f9;
-}
-#Sidebar {
-    background-color: #ffffff;
-    border-right: 1px solid #e4e4e7;
-    min-width: 205px;
-    max-width: 205px;
-}
-#BrandTitle {
+    color: {t["text"]};
+    background-color: {t["bg"]};
+}}
+
+/* 사이드바 */
+#Sidebar {{
+    background-color: {t["sidebar"]};
+    border-right: 1px solid {t["border"]};
+    min-width: 232px;
+    max-width: 232px;
+}}
+#BrandBadge {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #4f46e5, stop:0.6 #7c3aed, stop:1 #ec4899);
+    color: #ffffff;
     font-size: 18px;
-    font-weight: 700;
-    color: #111827;
-}
-#BrandSub {
+    font-weight: 800;
+    border-radius: 12px;
+    min-width: 40px;
+    max-width: 40px;
+    min-height: 40px;
+    max-height: 40px;
+}}
+#BrandTitle {{
+    font-size: 17px;
+    font-weight: 800;
+    color: {t["text"]};
+    background: transparent;
+}}
+#BrandSub {{
     font-size: 11px;
-    color: #6b7280;
-}
-QPushButton#NavBtn {
+    color: {t["text_muted"]};
+    background: transparent;
+}}
+#AccountPill {{
+    background-color: {t["surface_alt"]};
+    border: 1px solid {t["border"]};
+    border-radius: 10px;
+    padding: 6px 10px;
+    color: {t["text_sub"]};
+    font-size: 12px;
+    font-weight: 600;
+}}
+QPushButton#NavBtn {{
     text-align: left;
-    padding: 10px 14px;
-    border-radius: 8px;
+    padding: 11px 14px;
+    border-radius: 10px;
     border: none;
     background: transparent;
-    color: #3f3f46;
+    color: {t["text_sub"]};
+    font-size: 13px;
     font-weight: 500;
-}
-QPushButton#NavBtn:hover {
-    background-color: #f1f5f9;
-}
-QPushButton#NavBtn:checked {
-    background-color: #e0e7ff;
-    color: #3730a3;
+}}
+QPushButton#NavBtn:hover {{
+    background-color: {t["nav_hover"]};
+}}
+QPushButton#NavBtn:checked {{
+    background-color: {t["nav_active_bg"]};
+    color: {t["nav_active_fg"]};
     font-weight: 700;
-}
-QFrame#Card {
-    background-color: #ffffff;
-    border: 1px solid #e4e4e7;
-    border-radius: 12px;
-}
-QLabel#CardTitle {
-    font-size: 12px;
-    color: #6b7280;
-    font-weight: 600;
-}
-QLabel#CardValue {
+}}
+
+/* 카드 & 히어로 */
+QFrame#Card {{
+    background-color: {t["surface"]};
+    border: 1px solid {t["border"]};
+    border-radius: 16px;
+}}
+QFrame#HeroCard {{
+    background: {t["hero_grad"]};
+    border: none;
+    border-radius: 20px;
+}}
+QLabel#HeroTitle {{
+    color: {t["hero_text"]};
     font-size: 24px;
-    color: #09090b;
+    font-weight: 800;
+    background: transparent;
+}}
+QLabel#HeroSub {{
+    color: {t["hero_sub"]};
+    font-size: 13px;
+    background: transparent;
+}}
+QLabel#PageTitle {{
+    font-size: 22px;
+    font-weight: 800;
+    color: {t["text"]};
+    background: transparent;
+}}
+QLabel#SectionTitle {{
+    font-size: 14px;
     font-weight: 700;
-}
-QPushButton#PrimaryBtn {
-    background-color: #4f46e5;
+    color: {t["text"]};
+    background: transparent;
+}}
+QLabel#MutedText {{
+    font-size: 12px;
+    color: {t["text_muted"]};
+    background: transparent;
+}}
+QLabel#CardTitle {{
+    font-size: 12px;
+    color: {t["text_muted"]};
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#CardValue {{
+    font-size: 26px;
+    color: {t["text"]};
+    font-weight: 800;
+    background: transparent;
+}}
+
+/* 상태 필 배지 */
+QLabel#BadgeOk {{
+    background-color: {t["ok_bg"]};
+    color: {t["ok_fg"]};
+    border-radius: 10px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+QLabel#BadgeInfo {{
+    background-color: {t["info_bg"]};
+    color: {t["info_fg"]};
+    border-radius: 10px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+QLabel#BadgeWarn {{
+    background-color: {t["warn_bg"]};
+    color: {t["warn_fg"]};
+    border-radius: 10px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+QLabel#BadgeErr {{
+    background-color: {t["err_bg"]};
+    color: {t["err_fg"]};
+    border-radius: 10px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+
+/* 버튼 */
+QPushButton#PrimaryBtn {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4f46e5, stop:0.65 #7c3aed, stop:1 #ec4899);
     color: #ffffff;
     border: none;
-    border-radius: 8px;
-    padding: 8px 16px;
-    font-weight: 600;
-}
-QPushButton#PrimaryBtn:hover {
-    background-color: #4338ca;
-}
-QPushButton#SecondaryBtn {
-    background-color: #ffffff;
-    color: #1f2937;
-    border: 1px solid #d4d4d8;
-    border-radius: 8px;
-    padding: 7px 14px;
-}
-QPushButton#SecondaryBtn:hover {
-    background-color: #f4f4f5;
-}
-QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
-    background-color: #ffffff;
-    border: 1px solid #d4d4d8;
-    border-radius: 6px;
-    padding: 6px 8px;
-}
-QTableWidget {
-    background-color: #ffffff;
-    border: 1px solid #e4e4e7;
-    border-radius: 8px;
-    gridline-color: #f4f4f5;
-}
-QHeaderView::section {
-    background-color: #f8fafc;
-    border: none;
-    border-bottom: 1px solid #e4e4e7;
-    padding: 6px 8px;
-    font-weight: 600;
-    color: #475569;
-}
-QTabWidget::pane {
-    border: 1px solid #e4e4e7;
-    background-color: #ffffff;
-    border-radius: 8px;
-    padding: 8px;
-}
-QTabBar::tab {
-    padding: 8px 14px;
-    background: #f1f5f9;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    margin-right: 4px;
-}
-QTabBar::tab:selected {
-    background: #ffffff;
+    border-radius: 10px;
+    padding: 9px 18px;
     font-weight: 700;
+}}
+QPushButton#PrimaryBtn:hover {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4338ca, stop:0.65 #6d28d9, stop:1 #db2777);
+}}
+QPushButton#HeroBtn {{
+    background-color: #ffffff;
     color: #4338ca;
-}
+    border: none;
+    border-radius: 10px;
+    padding: 9px 18px;
+    font-weight: 700;
+}}
+QPushButton#HeroBtn:hover {{
+    background-color: #eef2ff;
+}}
+QPushButton#HeroGhostBtn {{
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    border-radius: 10px;
+    padding: 8px 14px;
+    font-weight: 600;
+}}
+QPushButton#HeroGhostBtn:hover {{
+    background-color: rgba(255, 255, 255, 0.28);
+}}
+QPushButton#SecondaryBtn {{
+    background-color: {t["surface"]};
+    color: {t["text"]};
+    border: 1px solid {t["border_strong"]};
+    border-radius: 10px;
+    padding: 7px 14px;
+    font-weight: 600;
+}}
+QPushButton#SecondaryBtn:hover {{
+    background-color: {t["surface_alt"]};
+}}
+QPushButton#DangerBtn {{
+    background-color: {t["err_bg"]};
+    color: {t["err_fg"]};
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 7px 14px;
+    font-weight: 600;
+}}
+QPushButton#ChipBtn, QPushButton#DayChip {{
+    background-color: {t["chip_bg"]};
+    color: {t["chip_fg"]};
+    border: 1px solid {t["border"]};
+    border-radius: 14px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+QPushButton#ChipBtn:hover, QPushButton#DayChip:hover {{
+    border-color: #6366f1;
+}}
+QPushButton#DayChip:checked {{
+    background-color: {t["chip_active_bg"]};
+    color: {t["chip_active_fg"]};
+    border-color: {t["chip_active_bg"]};
+}}
+
+/* 입력 폼 */
+QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit, QDateEdit {{
+    background-color: {t["surface"]};
+    color: {t["text"]};
+    border: 1px solid {t["border_strong"]};
+    border-radius: 8px;
+    padding: 7px 10px;
+    selection-background-color: #6366f1;
+    selection-color: #ffffff;
+}}
+QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QTimeEdit:focus, QDateEdit:focus {{
+    border: 1.5px solid #6366f1;
+}}
+QComboBox QAbstractItemView {{
+    background-color: {t["surface"]};
+    color: {t["text"]};
+    border: 1px solid {t["border_strong"]};
+    selection-background-color: #6366f1;
+    selection-color: #ffffff;
+}}
+
+/* 드래그앤드롭 미디어 리스트 */
+QListWidget#DropZone {{
+    background-color: {t["drop_bg"]};
+    border: 2px dashed {t["drop_border"]};
+    border-radius: 12px;
+    padding: 6px;
+    color: {t["text"]};
+}}
+QListWidget#DropZone::item {{
+    background-color: {t["surface"]};
+    border: 1px solid {t["border"]};
+    border-radius: 8px;
+    padding: 6px;
+    margin: 2px;
+}}
+QListWidget#DropZone::item:selected {{
+    border: 1.5px solid #6366f1;
+    background-color: {t["nav_active_bg"]};
+}}
+
+/* 인스타 피드 미리보기 프레임 */
+QFrame#InstaPreviewCard {{
+    background-color: {t["insta_bg"]};
+    border: 1px solid {t["border"]};
+    border-radius: 16px;
+}}
+
+/* 테이블 */
+QTableWidget {{
+    background-color: {t["surface"]};
+    alternate-background-color: {t["table_alt"]};
+    color: {t["text"]};
+    border: 1px solid {t["border"]};
+    border-radius: 12px;
+    gridline-color: {t["border"]};
+    selection-background-color: {t["nav_active_bg"]};
+    selection-color: {t["text"]};
+}}
+QHeaderView::section {{
+    background-color: {t["table_head"]};
+    border: none;
+    border-bottom: 1px solid {t["border"]};
+    padding: 8px 10px;
+    font-weight: 700;
+    color: {t["text_muted"]};
+    font-size: 12px;
+}}
+
+/* 탭 */
+QTabWidget::pane {{
+    border: 1px solid {t["border"]};
+    background-color: {t["surface"]};
+    border-radius: 14px;
+    padding: 12px;
+}}
+QTabBar::tab {{
+    padding: 9px 16px;
+    background: transparent;
+    color: {t["text_muted"]};
+    font-weight: 600;
+    border-bottom: 2px solid transparent;
+    margin-right: 6px;
+}}
+QTabBar::tab:selected {{
+    color: {t["nav_active_fg"]};
+    border-bottom: 2px solid #6366f1;
+    font-weight: 700;
+}}
+
+/* 슬림 스크롤바 */
+QScrollBar:vertical {{
+    background: transparent;
+    width: 8px;
+    margin: 2px;
+}}
+QScrollBar::handle:vertical {{
+    background: {t["scroll_handle"]};
+    border-radius: 4px;
+    min-height: 24px;
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0px;
+}}
+QScrollArea {{
+    border: none;
+    background: transparent;
+}}
+QCheckBox {{
+    spacing: 8px;
+    background: transparent;
+}}
+QLabel {{
+    background: transparent;
+}}
 """
+
+
+APP_STYLESHEET = get_stylesheet("light")
+
+
+def apply_elevation(widget: QWidget, blur: int = 22, alpha: int = 20, offset_y: int = 6) -> None:
+    """소프트 드롭 섀도우 적용 (오프스크린/저사양 환경에서도 안전)."""
+    try:
+        eff = QGraphicsDropShadowEffect(widget)
+        eff.setBlurRadius(blur)
+        eff.setOffset(0, offset_y)
+        eff.setColor(QColor(15, 23, 42, alpha))
+        widget.setGraphicsEffect(eff)
+    except Exception:
+        pass

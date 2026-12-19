@@ -1,4 +1,4 @@
-"""OS별 시스템 Google Chrome 탐지, 전용 프로필 실행 및 CDP 연결 관리자."""
+"""Playwright 내장 브라우저(Chromium) & 외장 시스템 Google Chrome 제어 관리자."""
 
 from __future__ import annotations
 
@@ -12,7 +12,13 @@ from typing import Any
 
 import httpx
 
-from olligi.core.config import ChromeConfig, get_app_home, get_default_chrome_profile_dir
+from olligi.core.config import (
+    ChromeConfig,
+    get_app_home,
+    get_builtin_browsers_dir,
+    get_builtin_profile_dir,
+    get_default_chrome_profile_dir,
+)
 from olligi.core.models import ChromeMode
 from olligi.providers.base import ProviderUnavailableError
 
@@ -54,8 +60,106 @@ def detect_chrome_executable(custom_path: str = "") -> Path | None:
     return None
 
 
+def _playwright_env() -> dict[str, str]:
+    """PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD를 제거하고 전용 설치 경로를 주입한 환경변수 dict."""
+    env = dict(os.environ)
+    env.pop("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", None)
+    env["PLAYWRIGHT_BROWSERS_PATH"] = str(get_builtin_browsers_dir())
+    return env
+
+
+def _scan_builtin_chromium_binary(root: Path) -> Path | None:
+    if not root.exists():
+        return None
+    system = platform.system()
+    patterns: list[str]
+    if system == "Darwin":
+        patterns = [
+            "chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
+            "chromium_headless_shell-*/chrome-mac*/chrome-headless-shell",
+        ]
+    elif system == "Windows":
+        patterns = [
+            "chromium-*/chrome-win*/chrome.exe",
+            "chromium_headless_shell-*/chrome-win*/headless_shell.exe",
+        ]
+    else:
+        patterns = [
+            "chromium-*/chrome-linux*/chrome",
+            "chromium_headless_shell-*/chrome-linux*/chrome-headless-shell",
+        ]
+    for pat in patterns:
+        matches = sorted(root.glob(pat), reverse=True)
+        for m in matches:
+            if m.is_file():
+                return m
+    return None
+
+
+def get_builtin_chromium_executable() -> Path | None:
+    """Playwright 전용 경로에 설치된 내장 Chromium 실행 파일 경로를 반환한다."""
+    browsers_dir = get_builtin_browsers_dir()
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as pw:
+            exe = pw.chromium.executable_path
+            if exe and Path(exe).exists():
+                return Path(exe)
+    except Exception:
+        pass
+    return _scan_builtin_chromium_binary(browsers_dir)
+
+
+def is_builtin_browser_installed() -> bool:
+    return get_builtin_chromium_executable() is not None
+
+
+def install_builtin_browser(progress_callback: Any | None = None) -> Path:
+    """Playwright 내장 Chromium을 앱 전용 경로에 다운로드·설치한다 (소스/번들 공통 지원)."""
+    try:
+        from playwright._impl._driver import compute_driver_executable
+    except ImportError as exc:
+        raise ProviderUnavailableError(f"Playwright 드라이버를 찾을 수 없습니다: {exc}") from exc
+
+    node_exe, cli_js = compute_driver_executable()
+    cmd = [str(node_exe), str(cli_js), "install", "chromium"]
+    env = _playwright_env()
+    if progress_callback:
+        progress_callback("Playwright 내장 Chromium 설치를 시작합니다…")
+
+    proc = subprocess.Popen(
+        cmd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    tail: list[str] = []
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        clean = line.strip()
+        if clean:
+            tail.append(clean)
+            if len(tail) > 20:
+                tail.pop(0)
+            if progress_callback:
+                progress_callback(clean)
+    ret = proc.wait()
+    if ret != 0:
+        detail = "\n".join(tail[-5:])
+        raise ProviderUnavailableError(f"내장 Chromium 설치 실패 (코드 {ret}): {detail}")
+
+    exe = get_builtin_chromium_executable()
+    if not exe:
+        raise ProviderUnavailableError("설치는 완료되었지만 Chromium 실행 파일을 찾지 못했습니다.")
+    return exe
+
+
 class ChromeManager:
-    """전용 persistent Chrome 프로필 실행 또는 디버깅 포트 Chrome CDP 연결을 관리한다."""
+    """Playwright 내장 Chromium 또는 외장 Google Chrome CDP 연결을 통합 관리한다."""
 
     def __init__(self, config: ChromeConfig) -> None:
         self.config = config
@@ -65,11 +169,23 @@ class ChromeManager:
     def cdp_url(self) -> str:
         return f"http://127.0.0.1:{self.config.debug_port}"
 
+    def active_engine_label(self) -> str:
+        if self.config.mode == ChromeMode.BUILTIN_CHROMIUM:
+            return "Playwright 내장 Chromium"
+        if self.config.mode == ChromeMode.ATTACH_PORT:
+            return "외장 Chrome (디버깅 포트)"
+        return "외장 Chrome (전용 프로필)"
+
+    def is_builtin_mode(self) -> bool:
+        return self.config.mode == ChromeMode.BUILTIN_CHROMIUM
+
     def profile_dir(self) -> Path:
         if self.config.profile_dir:
             p = Path(self.config.profile_dir).expanduser()
             p.mkdir(parents=True, exist_ok=True)
             return p
+        if self.is_builtin_mode():
+            return get_builtin_profile_dir()
         return get_default_chrome_profile_dir()
 
     def is_cdp_alive(self, timeout: float = 1.5) -> bool:
@@ -79,21 +195,40 @@ class ChromeManager:
         except Exception:
             return False
 
+    def is_browser_ready(self) -> bool:
+        if self.is_cdp_alive(timeout=0.4):
+            return True
+        if self.is_builtin_mode():
+            return is_builtin_browser_installed()
+        return detect_chrome_executable(self.config.executable_path) is not None
+
+    def _resolve_launch_binary(self) -> Path:
+        if self.is_builtin_mode():
+            exe = get_builtin_chromium_executable()
+            if not exe:
+                raise ProviderUnavailableError(
+                    "Playwright 내장 Chromium이 아직 설치되지 않았습니다. "
+                    "설정 → 브라우저 탭에서 '내장 Chromium 설치' 버튼을 눌러 주세요."
+                )
+            return exe
+        chrome_bin = detect_chrome_executable(self.config.executable_path)
+        if not chrome_bin:
+            raise ProviderUnavailableError(
+                "외장 Google Chrome을 찾을 수 없습니다. Chrome을 설치하거나 내장 브라우저 모드를 선택하세요."
+            )
+        return chrome_bin
+
     def launch_chrome(self, start_url: str = "about:blank", headless: bool = False) -> None:
         if self.is_cdp_alive():
             return
         if self.config.mode == ChromeMode.ATTACH_PORT:
             raise ProviderUnavailableError(
                 f"디버깅 포트({self.config.debug_port})에 실행 중인 Chrome이 없습니다. "
-                "런처로 Chrome을 먼저 실행하거나 전용 프로필 모드를 사용하세요."
+                "런처로 Chrome을 먼저 실행하거나 내장 브라우저 / 전용 프로필 모드를 사용하세요."
             )
-        chrome_bin = detect_chrome_executable(self.config.executable_path)
-        if not chrome_bin:
-            raise ProviderUnavailableError(
-                "Google Chrome을 찾을 수 없습니다. Chrome을 설치하거나 설정에서 실행 경로를 지정해 주세요."
-            )
+        browser_bin = self._resolve_launch_binary()
         args = [
-            str(chrome_bin),
+            str(browser_bin),
             f"--remote-debugging-port={self.config.debug_port}",
             f"--user-data-dir={self.profile_dir()}",
             "--no-first-run",
@@ -104,17 +239,18 @@ class ChromeManager:
         args.append(start_url)
         self._proc = subprocess.Popen(
             args,
+            env=_playwright_env() if self.is_builtin_mode() else None,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=(platform.system() != "Windows"),
         )
-        deadline = time.monotonic() + 20.0
+        deadline = time.monotonic() + 25.0
         while time.monotonic() < deadline:
             if self.is_cdp_alive():
                 return
             time.sleep(0.4)
         raise ProviderUnavailableError(
-            f"Chrome CDP 포트({self.config.debug_port}) 응답 대기 시간이 초과되었습니다."
+            f"브라우저 CDP 포트({self.config.debug_port}) 응답 대기 시간이 초과되었습니다."
         )
 
     def ensure_connected(self, start_url: str = "about:blank") -> None:
@@ -122,7 +258,7 @@ class ChromeManager:
             self.launch_chrome(start_url=start_url, headless=self.config.headless_for_web_ai)
 
     def open_url(self, url: str) -> None:
-        """전용 Chrome을 띄워 지정 URL을 사용자에게 표시한다 (로그인/초기 설정/수동 복구용)."""
+        """선택된 브라우저(내장 Chromium / 외장 Chrome)를 열어 지정 URL을 사용자에게 표시한다."""
         self.ensure_connected(start_url=url)
         try:
             from playwright.sync_api import sync_playwright
@@ -134,19 +270,56 @@ class ChromeManager:
                 page.goto(url, wait_until="domcontentloaded", timeout=30_000)
                 page.bring_to_front()
         except Exception:
-            # CDP 연결이 일시 불가하면 OS 기본 URL 열기로 fallback
-            import webbrowser
+            if not self.is_builtin_mode():
+                import webbrowser
 
-            webbrowser.open(url)
+                webbrowser.open(url)
 
     def run_with_page(self, url: str, callback: Any, timeout_ms: int = 30_000) -> Any:
-        """CDP 연결된 Chrome에서 새 탭을 열어 콜백을 실행하고 안전하게 탭을 정리한다."""
-        self.ensure_connected(start_url="about:blank")
+        """내장/외장 브라우저에서 새 페이지를 열어 콜백을 실행하고 안전하게 정리한다."""
         try:
             from playwright.sync_api import sync_playwright
         except ImportError as exc:
             raise ProviderUnavailableError(f"Playwright 패키지 로드 실패: {exc}") from exc
 
+        # 이미 CDP가 열려 있으면 내장/외장 구분 없이 기존 세션에 붙어서 작업
+        if self.is_cdp_alive():
+            with sync_playwright() as pw:
+                browser = pw.chromium.connect_over_cdp(self.cdp_url)
+                context = browser.contexts[0] if browser.contexts else browser.new_context()
+                page = context.new_page()
+                try:
+                    page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                    return callback(page)
+                finally:
+                    try:
+                        page.close()
+                    except Exception:
+                        pass
+
+        # 내장 모드: persistent_context로 직접 실행 (별도 포트 충돌 없음)
+        if self.is_builtin_mode():
+            exe = self._resolve_launch_binary()
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(get_builtin_browsers_dir())
+            with sync_playwright() as pw:
+                context = pw.chromium.launch_persistent_context(
+                    user_data_dir=str(self.profile_dir()),
+                    executable_path=str(exe),
+                    headless=self.config.headless_for_web_ai,
+                    args=["--no-first-run", "--no-default-browser-check"],
+                )
+                try:
+                    page = context.new_page()
+                    page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                    return callback(page)
+                finally:
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+
+        # 외장 모드: 시스템 Chrome 실행 후 CDP attach
+        self.ensure_connected(start_url="about:blank")
         with sync_playwright() as pw:
             browser = pw.chromium.connect_over_cdp(self.cdp_url)
             context = browser.contexts[0] if browser.contexts else browser.new_context()

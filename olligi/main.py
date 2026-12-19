@@ -102,13 +102,12 @@ def main(argv: list[str] | None = None) -> int:
 
     from olligi.app_context import AppContext
     from olligi.ui.main_window import MainWindow
-    from olligi.ui.styles import APP_STYLESHEET
+    from olligi.ui.styles import get_stylesheet
     from olligi.ui.tray import make_app_icon
 
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
-    app.setStyleSheet(APP_STYLESHEET)
     app.setWindowIcon(make_app_icon(128))
 
     # 단일 인스턴스 락
@@ -125,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     single_server.listen(server_name)
 
     ctx = AppContext()
+    app.setStyleSheet(get_stylesheet(ctx.config.ui.theme))
     win = MainWindow(ctx)
 
     def _on_new_conn() -> None:
@@ -135,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
 
     single_server.newConnection.connect(_on_new_conn)
     ctx.scheduler.start()
+    ctx.sync_direct_schedules()
     win.show()
     return app.exec()
 

@@ -12,6 +12,11 @@
 
 ## 1. 시스템 아키텍처 개요
 
+### 1.0 v1.1.0 기술 확장 요약 (2026-12-19)
+- **브라우저 이중 엔진 (`ChromeManager`)**: `ChromeMode.BUILTIN_CHROMIUM` 추가. 런타임 내장 Chromium 설치는 `playwright._impl._driver.compute_driver_executable()`로 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD`를 제거하고 `PLAYWRIGHT_BROWSERS_PATH=~/.olligi/browsers`에 설치하며, 실행 시 `launch_persistent_context` 또는 CDP attach로 동작.
+- **직접 예약 게시 (`direct_posts`)**: SQLite `direct_posts` 테이블 + `DirectPostRepository` + `PublishPipeline.publish_direct_post()` + `CronManager.schedule_direct_post()` (`DateTrigger`, 정기 `reload()` 시 보존).
+- **스튜디오 UI/UX (`styles.py`, `compose_view.py`)**: 라이트/다크 디자인 토큰(`get_stylesheet`), `PhotoDropList`, 인스타그램 피드 미리보기 카드, `SettingsView` 시간 슬롯 및 요일 토글 컨트롤.
+
 ### 1.1 전체 컴포넌트 아키텍처
 
 ```mermaid

@@ -1,8 +1,8 @@
-"""올리기도우미 메인 윈도우 (사이드바 네비게이션 + 백그라운드 워커 + 트레이)."""
+"""올리기도우미 메인 윈도우 (모던 사이드바, 6개 뷰, 라이트/다크 전환, 백그라운드 워커)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -19,8 +19,11 @@ from PySide6.QtWidgets import (
 )
 
 from olligi.app_context import AppContext
+from olligi.core.models import CaptionRequest
 from olligi.providers.base import UserActionRequiredError
+from olligi.ui.styles import get_stylesheet
 from olligi.ui.tray import OlligiTray, make_app_icon
+from olligi.ui.views.compose_view import ComposeView
 from olligi.ui.views.dashboard_view import DashboardView
 from olligi.ui.views.logs_view import LogsView
 from olligi.ui.views.queue_view import QueueView
@@ -32,7 +35,7 @@ from olligi.version import APP_NAME, APP_VERSION
 
 class PipelineWorker(QThread):
     finished_ok = Signal(str)
-    failed = Signal(str, bool)  # message, is_user_action
+    failed = Signal(str, bool)
 
     def __init__(self, fn) -> None:
         super().__init__()
@@ -48,39 +51,87 @@ class PipelineWorker(QThread):
             self.failed.emit(str(exc), False)
 
 
+class CaptionWorker(QThread):
+    generated = Signal(str)
+    failed = Signal(str, bool)
+
+    def __init__(self, ctx: AppContext, title: str, images: list) -> None:
+        super().__init__()
+        self.ctx = ctx
+        self.title = title
+        self.images = images
+
+    def run(self) -> None:
+        try:
+            ai = self.ctx.build_ai_orchestrator()
+            res = ai.generate_caption(
+                CaptionRequest(
+                    folder_name=self.title,
+                    image_paths=self.images,
+                    language=self.ctx.config.ai.language,
+                    tone_prompt=self.ctx.config.ai.brand_tone,
+                    fixed_hashtags=self.ctx.config.ai.fixed_hashtags,
+                    footer_text=self.ctx.config.ai.footer_text,
+                )
+            )
+            self.generated.emit(res.text)
+        except UserActionRequiredError as exc:
+            self.failed.emit(str(exc), True)
+        except Exception as exc:
+            self.failed.emit(str(exc), False)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
         self.ctx = ctx
         self._worker: PipelineWorker | None = None
+        self._caption_worker: CaptionWorker | None = None
         self._force_quit = False
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.setWindowIcon(make_app_icon(128))
-        self.resize(1120, 720)
+        self.resize(1220, 780)
 
         central = QWidget()
         layout = QHBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # 사이드바
+        # 모던 사이드바
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
         sb_lay = QVBoxLayout(sidebar)
         sb_lay.setContentsMargins(16, 20, 16, 16)
         sb_lay.setSpacing(6)
 
+        brand_row = QHBoxLayout()
+        badge = QLabel("올")
+        badge.setObjectName("BrandBadge")
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        b_text = QVBoxLayout()
+        b_text.setSpacing(1)
         brand = QLabel(APP_NAME)
         brand.setObjectName("BrandTitle")
-        sub = QLabel(f"@{ctx.config.instagram.target_username} · v{APP_VERSION}")
+        sub = QLabel(f"Studio · v{APP_VERSION}")
         sub.setObjectName("BrandSub")
-        sb_lay.addWidget(brand)
-        sb_lay.addWidget(sub)
-        sb_lay.addSpacing(14)
+        b_text.addWidget(brand)
+        b_text.addWidget(sub)
+        brand_row.addWidget(badge)
+        brand_row.addLayout(b_text)
+        brand_row.addStretch()
+        sb_lay.addLayout(brand_row)
+        sb_lay.addSpacing(10)
+
+        self.account_pill = QLabel(f"@{ctx.config.instagram.target_username}")
+        self.account_pill.setObjectName("AccountPill")
+        self.account_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sb_lay.addWidget(self.account_pill)
+        sb_lay.addSpacing(12)
 
         self.stack = QStackedWidget()
         self.dashboard_view = DashboardView(ctx)
+        self.compose_view = ComposeView(ctx)
         self.queue_view = QueueView(ctx)
         self.studio_view = TemplateStudioView(ctx)
         self.logs_view = LogsView(ctx)
@@ -88,6 +139,7 @@ class MainWindow(QMainWindow):
 
         for v in (
             self.dashboard_view,
+            self.compose_view,
             self.queue_view,
             self.studio_view,
             self.logs_view,
@@ -98,11 +150,12 @@ class MainWindow(QMainWindow):
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
         nav_items = [
-            ("대시보드", 0),
-            ("대기열 · 미리보기", 1),
-            ("템플릿 스튜디오", 2),
-            ("실행 로그", 3),
-            ("설정", 4),
+            ("🏠  대시보드", 0),
+            ("✍  직접 작성 · 예약", 1),
+            ("📁  드라이브 대기열", 2),
+            ("🎨  템플릿 스튜디오", 3),
+            ("📋  실행 로그", 4),
+            ("⚙  설정", 5),
         ]
         for label, idx in nav_items:
             btn = QPushButton(label)
@@ -113,7 +166,19 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(lambda checked=False, i=idx: self._switch_page(i))
             self._nav_group.addButton(btn, idx)
             sb_lay.addWidget(btn)
+
         sb_lay.addStretch()
+
+        # 하단 상태 & 테마 토글
+        self.lbl_sched_pill = QLabel("● 예약 감시 중")
+        self.lbl_sched_pill.setObjectName("BadgeOk")
+        self.lbl_sched_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sb_lay.addWidget(self.lbl_sched_pill)
+
+        self.btn_theme = QPushButton("🌙 다크 모드" if ctx.config.ui.theme == "light" else "☀ 라이트 모드")
+        self.btn_theme.setObjectName("SecondaryBtn")
+        self.btn_theme.clicked.connect(self._toggle_theme)
+        sb_lay.addWidget(self.btn_theme)
 
         layout.addWidget(sidebar)
         layout.addWidget(self.stack, 1)
@@ -124,9 +189,16 @@ class MainWindow(QMainWindow):
         self.dashboard_view.dry_run_clicked.connect(lambda: self._run_slot(dry_run=True))
         self.dashboard_view.open_wizard_clicked.connect(self._open_wizard)
         self.dashboard_view.refresh_token_clicked.connect(self._open_meta_refresh)
+        self.dashboard_view.open_compose_clicked.connect(lambda: self._navigate_to(1))
+
+        self.compose_view.publish_direct_requested.connect(self._publish_direct)
+        self.compose_view.ai_caption_requested.connect(self._generate_caption_async)
+        self.compose_view.schedules_changed.connect(self._refresh_all)
+
         self.queue_view.scan_requested.connect(self._scan_queue)
         self.queue_view.publish_folder_requested.connect(self._publish_specific)
         self.settings_view.settings_saved.connect(self._refresh_all)
+        self.settings_view.theme_changed.connect(self._apply_theme)
 
         # 트레이
         self.tray = OlligiTray(self)
@@ -137,14 +209,41 @@ class MainWindow(QMainWindow):
         if OlligiTray.isSystemTrayAvailable():
             self.tray.show()
 
+        self._apply_theme(ctx.config.ui.theme)
+
+    def _navigate_to(self, idx: int) -> None:
+        btn = self._nav_group.button(idx)
+        if btn:
+            btn.setChecked(True)
+        self._switch_page(idx)
+
     def _switch_page(self, idx: int) -> None:
         self.stack.setCurrentIndex(idx)
         self._refresh_all()
 
+    def _toggle_theme(self) -> None:
+        next_theme = "dark" if self.ctx.config.ui.theme == "light" else "light"
+        self.ctx.config.ui.theme = next_theme  # type: ignore[assignment]
+        self.ctx.save_config()
+        self._apply_theme(next_theme)
+
+    def _apply_theme(self, theme: str) -> None:
+        app = QApplication.instance()
+        if app:
+            app.setStyleSheet(get_stylesheet(theme))
+        self.btn_theme.setText("🌙 다크 모드" if theme == "light" else "☀ 라이트 모드")
+
     def _refresh_all(self) -> None:
+        self.account_pill.setText(f"@{self.ctx.config.instagram.target_username}")
         self.dashboard_view.refresh()
+        self.compose_view.refresh()
         self.queue_view.refresh()
         self.logs_view.refresh()
+        paused = self.ctx.scheduler.paused or not self.ctx.config.schedule.enabled
+        self.lbl_sched_pill.setText("● 예약 일시정지" if paused else "● 예약 감시 중")
+        self.lbl_sched_pill.setObjectName("BadgeWarn" if paused else "BadgeOk")
+        self.lbl_sched_pill.style().unpolish(self.lbl_sched_pill)
+        self.lbl_sched_pill.style().polish(self.lbl_sched_pill)
 
     def _run_async(self, fn) -> None:
         if self._worker and self._worker.isRunning():
@@ -154,6 +253,14 @@ class MainWindow(QMainWindow):
         self._worker.finished_ok.connect(self._on_worker_ok)
         self._worker.failed.connect(self._on_worker_fail)
         self._worker.start()
+
+    def _generate_caption_async(self, title: str, images: list) -> None:
+        if self._caption_worker and self._caption_worker.isRunning():
+            return
+        self._caption_worker = CaptionWorker(self.ctx, title, images)
+        self._caption_worker.generated.connect(self.compose_view.set_generated_caption)
+        self._caption_worker.failed.connect(self._on_worker_fail)
+        self._caption_worker.start()
 
     def _on_worker_ok(self, msg: str) -> None:
         self._refresh_all()
@@ -201,6 +308,13 @@ class MainWindow(QMainWindow):
 
         self._run_async(task)
 
+    def _publish_direct(self, post_id: int, dry_run: bool) -> None:
+        def task() -> str:
+            rep = self.ctx.build_pipeline().publish_direct_post(post_id, dry_run=dry_run)
+            return rep.message
+
+        self._run_async(task)
+
     def _open_wizard(self) -> None:
         if open_setup_wizard(self.ctx, parent=self):
             self._refresh_all()
@@ -209,13 +323,13 @@ class MainWindow(QMainWindow):
         try:
             self.ctx.meta_setup.open_graph_explorer()
         except Exception as exc:
-            QMessageBox.warning(self, "Chrome 실행 오류", str(exc))
+            QMessageBox.warning(self, "브라우저 실행 오류", str(exc))
 
     def _toggle_pause(self) -> None:
         new_paused = not self.ctx.scheduler.paused
         self.ctx.scheduler.set_paused(new_paused)
         self.tray.set_paused_state(new_paused)
-        self.dashboard_view.refresh()
+        self._refresh_all()
 
     def _restore_window(self) -> None:
         self.showNormal()

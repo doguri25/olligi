@@ -14,11 +14,13 @@ from olligi.core.caption_rules import (
     sanitize_and_validate_caption,
     select_caption_txt,
 )
-from olligi.core.config import AppConfig, get_work_dir
+from olligi.core.config import AppConfig, get_direct_posts_dir, get_work_dir
 from olligi.core.models import (
     BatchLimitMode,
     CaptionRequest,
     CaptionSource,
+    ComposeMode,
+    DirectPostStatus,
     DriveFile,
     DriveFolder,
     JobStatus,
@@ -41,9 +43,24 @@ from olligi.imaging.template_resolver import filter_post_media_images, resolve_t
 from olligi.providers.ai_orchestrator import AIOrchestrator
 from olligi.providers.base import OlligiError, TokenExpiredError, UserActionRequiredError
 from olligi.providers.media_host import MediaHost, create_media_host
-from olligi.storage.repositories import JobRepository, LogRepository
+from olligi.storage.repositories import DirectPostRepository, JobRepository, LogRepository
 
 logger = logging.getLogger(__name__)
+
+
+def copy_media_to_direct_store(post_key: str, source_paths: list[Path]) -> list[Path]:
+    """앱 내 직접 예약 작성 시 선택한 미디어 파일을 앱 전용 폴더로 안전하게 복사한다."""
+    dest_dir = get_direct_posts_dir() / post_key
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    copied: list[Path] = []
+    for idx, src in enumerate(source_paths, start=1):
+        if not src.exists() or not src.is_file():
+            continue
+        target = dest_dir / f"{idx:02d}{src.suffix.lower()}"
+        if src.resolve() != target.resolve():
+            shutil.copy2(src, target)
+        copied.append(target)
+    return copied
 
 
 class PublishPipeline:
@@ -58,6 +75,7 @@ class PublishPipeline:
         job_repo: JobRepository,
         log_repo: LogRepository,
         media_host_factory: Any | None = None,
+        direct_post_repo: DirectPostRepository | None = None,
         owner_id: str = "desktop",
         s3_access_key: str | None = None,
         s3_secret_key: str | None = None,
@@ -69,6 +87,7 @@ class PublishPipeline:
         self.job_repo = job_repo
         self.log_repo = log_repo
         self.media_host_factory = media_host_factory
+        self.direct_post_repo = direct_post_repo
         self.owner_id = owner_id
         self.s3_access_key = s3_access_key
         self.s3_secret_key = s3_secret_key
@@ -547,3 +566,206 @@ class PublishPipeline:
                 existing_names.add(rep.renamed_to)
             reports.append(rep)
         return reports
+
+    def publish_direct_post(self, post_id: int, dry_run: bool = False) -> PipelineReport:
+        """앱 내에서 직접 작성·예약한 게시물 1건을 합성 및 게시한다."""
+        if self.direct_post_repo is None:
+            raise OlligiError("direct_post_repo가 연결되지 않았습니다.")
+        post = self.direct_post_repo.get(post_id)
+        if not post:
+            raise OlligiError(f"직접 예약 게시물을 찾을 수 없습니다. (id={post_id})")
+
+        folder_key = f"direct_{post_id}"
+        title = str(post.get("title") or f"직접예약_{post_id}")
+        if post.get("status") == DirectPostStatus.COMPLETED.value or post.get("ig_media_id"):
+            return PipelineReport(
+                folder_id=folder_key,
+                folder_name=title,
+                status=JobStatus.COMPLETED,
+                ig_media_id=post.get("ig_media_id"),
+                dry_run=dry_run,
+                message="이미 게시 완료된 예약 건입니다.",
+            )
+
+        raw_paths = [Path(p) for p in post.get("media_paths", []) if p and Path(p).exists()]
+        if not raw_paths:
+            msg = "첨부된 미디어 파일이 존재하지 않습니다."
+            if not dry_run:
+                self.direct_post_repo.update_status(post_id, DirectPostStatus.FAILED.value, last_error=msg)
+            return PipelineReport(folder_id=folder_key, folder_name=title, status=JobStatus.FAILED, dry_run=dry_run, message=msg)
+
+        videos = [p for p in raw_paths if p.suffix.lower() in VIDEO_EXTENSIONS]
+        if videos and self.config.instagram.reels_enabled:
+            media_type = MediaType.REELS
+            media_paths = [videos[0]]
+        else:
+            imgs = [p for p in raw_paths if p.suffix.lower() in IMAGE_EXTENSIONS]
+            if not imgs:
+                msg = "지원되는 이미지가 없으며 릴스 업로드가 비활성 상태입니다."
+                if not dry_run:
+                    self.direct_post_repo.update_status(post_id, DirectPostStatus.FAILED.value, last_error=msg)
+                return PipelineReport(folder_id=folder_key, folder_name=title, status=JobStatus.FAILED, dry_run=dry_run, message=msg)
+            if len(imgs) > 10:
+                imgs = imgs[:10]
+            media_type = MediaType.CAROUSEL if len(imgs) >= 2 else MediaType.IMAGE
+            media_paths = imgs
+
+        if not dry_run:
+            self.direct_post_repo.update_status(post_id, DirectPostStatus.PUBLISHING.value)
+
+        work_dir = get_work_dir() / folder_key
+        rendered_dir = work_dir / "_rendered"
+        rendered_dir.mkdir(parents=True, exist_ok=True)
+        tpl_cfg = self.config.template.model_copy(
+            update={
+                "compose_mode": ComposeMode(post.get("compose_mode") or self.config.template.compose_mode.value),
+                "aspect_ratio": post.get("aspect_ratio") or self.config.template.aspect_ratio,
+            }
+        )
+        raw_caption = str(post.get("caption_text") or "").strip()
+        caption_source = CaptionSource.TXT_FILE
+        caption_text = sanitize_and_validate_caption(
+            raw_caption,
+            fixed_hashtags=self.config.ai.fixed_hashtags,
+            footer_text=self.config.ai.footer_text,
+        )
+        if not caption_text and not dry_run:
+            res = self.ai.generate_caption(
+                CaptionRequest(
+                    folder_name=title,
+                    image_paths=media_paths if media_type != MediaType.REELS else [],
+                    language=self.config.ai.language,
+                    tone_prompt=self.config.ai.brand_tone,
+                    fixed_hashtags=self.config.ai.fixed_hashtags,
+                    footer_text=self.config.ai.footer_text,
+                )
+            )
+            caption_text = res.text
+            caption_source = res.provider_used
+
+        headline = str(post.get("headline_text") or "").strip() or derive_headline_from_folder(title)
+        template_source: TemplateSource | None = None
+        rendered_paths: list[Path] = []
+        if media_type == MediaType.REELS:
+            rendered_paths = media_paths
+        else:
+            explicit_tpl = Path(post["template_path"]) if post.get("template_path") else None
+            if explicit_tpl and explicit_tpl.exists():
+                tpl_path = explicit_tpl
+                template_source = TemplateSource.FOLDER
+            else:
+                shared_dir = get_work_dir() / "_shared_templates"
+                aspect = choose_target_aspect(media_paths[0], tpl_cfg.aspect_ratio)
+                tpl_match = resolve_template(
+                    folder_dir=work_dir,
+                    folder_name=title,
+                    aspect_ratio=aspect,
+                    shared_templates_dir=shared_dir if shared_dir.exists() else None,
+                    ai_orchestrator=self.ai if not dry_run else None,
+                    out_dir=rendered_dir,
+                )
+                tpl_path = tpl_match.path
+                template_source = tpl_match.source
+            assets = render_post_images(media_paths, tpl_path, rendered_dir, headline, tpl_cfg)
+            rendered_paths = [a.rendered_path for a in assets]
+
+        if dry_run:
+            return PipelineReport(
+                folder_id=folder_key,
+                folder_name=title,
+                status=JobStatus.READY,
+                media_type=media_type,
+                caption_source=caption_source,
+                template_source=template_source,
+                dry_run=True,
+                message=f"미리보기 준비 완료 ({media_type.value}, {len(rendered_paths)}개)",
+                rendered_paths=rendered_paths,
+                caption_text=caption_text,
+            )
+
+        cleanup_handles: list[str] = []
+        media_host: MediaHost | None = None
+        try:
+            staging_id = self.config.drive.staging_folder_id
+            if not staging_id and self.drive and self.drive.is_configured():
+                staging_id = self.drive.find_or_create_folder(self.config.drive.staging_folder_name).id
+                self.config.drive.staging_folder_id = staging_id
+            media_host = self._build_media_host(staging_id)
+            public_urls: list[str] = []
+            for p in rendered_paths:
+                mime = "video/mp4" if media_type == MediaType.REELS else "image/jpeg"
+                url, handle = media_host.publish_temp(p, mime_type=mime)
+                public_urls.append(url)
+                cleanup_handles.append(handle)
+
+            meta = self.meta_client_factory()
+            if media_type == MediaType.REELS:
+                pub_res = meta.publish_reels(public_urls[0], caption_text)
+            elif media_type == MediaType.CAROUSEL:
+                pub_res = meta.publish_carousel(public_urls, caption_text)
+            else:
+                pub_res = meta.publish_single_image(public_urls[0], caption_text)
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+            self.direct_post_repo.update_status(
+                post_id,
+                DirectPostStatus.COMPLETED.value,
+                ig_media_id=pub_res.ig_media_id,
+                ig_permalink=pub_res.permalink,
+                last_error=None,
+                published_at=now_iso,
+            )
+
+            # 선택: Google Drive 대기열에 <제목>_완료 백업
+            if post.get("sync_to_drive") and self.drive and getattr(self.drive, "is_configured", lambda: False)():
+                try:
+                    q_id, _, _ = self._ensure_root_folders()
+                    backup_name = self.sm.make_completed_name(title)
+                    bf = self.drive.find_or_create_folder(backup_name, parent_id=q_id)
+                    cap_file = rendered_dir / "caption.txt"
+                    cap_file.write_text(caption_text, encoding="utf-8")
+                    self.drive.upload_file(cap_file, bf.id, remote_name="caption.txt", mime_type="text/plain")
+                    for p in rendered_paths:
+                        self.drive.upload_file(p, bf.id)
+                    self.drive.update_app_properties(
+                        bf.id,
+                        self.sm.build_lock_props(JobStatus.COMPLETED, extra={KEY_IG_MEDIA_ID: pub_res.ig_media_id}),
+                    )
+                except Exception as exc:
+                    self.log_repo.add("WARN", "BACKUP", f"Drive 완료 백업 건너뜀 ({title}): {exc}")
+
+            self.log_repo.add(
+                "INFO",
+                "DIRECT",
+                f"직접 예약 게시 완료: {title} (ig_media_id={pub_res.ig_media_id})",
+            )
+            return PipelineReport(
+                folder_id=folder_key,
+                folder_name=title,
+                status=JobStatus.COMPLETED,
+                media_type=media_type,
+                caption_source=caption_source,
+                template_source=template_source,
+                ig_media_id=pub_res.ig_media_id,
+                renamed_to=title,
+                message=f"직접 게시 완료: {title}",
+                rendered_paths=rendered_paths,
+                caption_text=caption_text,
+            )
+        except Exception as exc:
+            err = str(exc)
+            self.direct_post_repo.update_status(post_id, DirectPostStatus.FAILED.value, last_error=err)
+            self.log_repo.add("ERROR", "DIRECT", f"직접 예약 게시 실패 ({title}): {err}")
+            return PipelineReport(
+                folder_id=folder_key,
+                folder_name=title,
+                status=JobStatus.FAILED,
+                message=err,
+            )
+        finally:
+            if media_host is not None:
+                for handle in cleanup_handles:
+                    try:
+                        media_host.cleanup(handle)
+                    except Exception as exc:
+                        logger.warning("임시 공개 파일 정리 실패(%s): %s", handle, exc)

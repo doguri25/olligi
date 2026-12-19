@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from olligi.browser.chrome_manager import ChromeManager, detect_chrome_executable
+from olligi.browser.chrome_manager import ChromeManager
 from olligi.browser.gemini_web import _first_visible, _wait_stable_text
 from olligi.browser.safety_guard import SafetyGuard, load_selectors
 from olligi.core.models import CaptionRequest, CaptionResult, CaptionSource
@@ -23,9 +23,7 @@ class ClaudeWebProvider:
         self.guard = SafetyGuard(self.selectors)
 
     def is_available(self) -> bool:
-        return self.chrome.is_cdp_alive() or bool(
-            detect_chrome_executable(self.chrome.config.executable_path)
-        )
+        return self.chrome.is_browser_ready()
 
     def generate_caption(self, req: CaptionRequest) -> CaptionResult:
         cfg = self.selectors.get("claude_web", {})

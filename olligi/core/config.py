@@ -56,6 +56,24 @@ def get_default_chrome_profile_dir() -> Path:
     return path
 
 
+def get_builtin_browsers_dir() -> Path:
+    path = get_app_home() / "browsers"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def get_builtin_profile_dir() -> Path:
+    path = get_app_home() / "playwright-chromium"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def get_direct_posts_dir() -> Path:
+    path = get_app_home() / "direct_posts"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 class InstagramConfig(BaseModel):
     target_username: str = "eueuruaa"
     graph_api_version: str = "v21.0"
@@ -136,7 +154,7 @@ class MediaHostingConfig(BaseModel):
 
 
 class ChromeConfig(BaseModel):
-    mode: ChromeMode = ChromeMode.DEDICATED_PROFILE
+    mode: ChromeMode = ChromeMode.BUILTIN_CHROMIUM
     executable_path: str = ""
     profile_dir: str = ""
     debug_port: int = Field(default=9222, ge=1024, le=65535)
@@ -161,6 +179,7 @@ class UIConfig(BaseModel):
     minimize_to_tray_on_close: bool = True
     launch_at_login: bool = False
     onboarding_completed: bool = False
+    theme: Literal["light", "dark"] = "light"
 
 
 class AppConfig(BaseModel):

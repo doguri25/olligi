@@ -59,8 +59,18 @@ class BatchLimitMode(StrEnum):
 
 
 class ChromeMode(StrEnum):
+    BUILTIN_CHROMIUM = "BUILTIN_CHROMIUM"
     DEDICATED_PROFILE = "DEDICATED_PROFILE"
     ATTACH_PORT = "ATTACH_PORT"
+
+
+class DirectPostStatus(StrEnum):
+    DRAFT = "DRAFT"
+    SCHEDULED = "SCHEDULED"
+    PUBLISHING = "PUBLISHING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
 
 
 class HostingStrategy(StrEnum):

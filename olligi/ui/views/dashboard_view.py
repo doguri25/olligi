@@ -1,4 +1,4 @@
-"""대시보드 뷰: 다음 예약 시각, 요약 지표, 연결 상태, 빠른 실행."""
+"""대시보드 뷰: 그라데이션 히어로 상태 카드, KPI 지표, 시각적 연동 배지."""
 
 from __future__ import annotations
 
@@ -20,20 +20,53 @@ from olligi.storage.secrets import (
     GOOGLE_OAUTH_TOKEN_JSON,
     META_LONG_LIVED_TOKEN,
 )
+from olligi.ui.styles import apply_elevation
 
 
-def _make_card(title: str, value: str = "-") -> tuple[QFrame, QLabel]:
+def _make_card(title: str, value: str = "-", accent: str = "#6366f1") -> tuple[QFrame, QLabel]:
     card = QFrame()
     card.setObjectName("Card")
+    apply_elevation(card, blur=18, alpha=14, offset_y=4)
     lay = QVBoxLayout(card)
-    lay.setContentsMargins(16, 14, 16, 14)
+    lay.setContentsMargins(18, 16, 18, 16)
+    lay.setSpacing(6)
+    dot_row = QHBoxLayout()
+    dot = QLabel("●")
+    dot.setStyleSheet(f"color:{accent};font-size:10px;")
     lbl_t = QLabel(title)
     lbl_t.setObjectName("CardTitle")
+    dot_row.addWidget(dot)
+    dot_row.addWidget(lbl_t)
+    dot_row.addStretch()
     lbl_v = QLabel(value)
     lbl_v.setObjectName("CardValue")
-    lay.addWidget(lbl_t)
+    lay.addLayout(dot_row)
     lay.addWidget(lbl_v)
     return card, lbl_v
+
+
+def _status_row(title: str) -> tuple[QHBoxLayout, QLabel, QLabel]:
+    row = QHBoxLayout()
+    lbl_name = QLabel(title)
+    lbl_name.setStyleSheet("font-weight:700;min-width:155px;")
+    lbl_detail = QLabel("")
+    lbl_detail.setObjectName("MutedText")
+    lbl_detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    badge = QLabel("-")
+    badge.setObjectName("BadgeInfo")
+    badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    row.addWidget(lbl_name)
+    row.addWidget(lbl_detail, 1)
+    row.addWidget(badge)
+    return row, lbl_detail, badge
+
+
+def _set_badge(badge: QLabel, text: str, kind: str) -> None:
+    obj = {"ok": "BadgeOk", "warn": "BadgeWarn", "err": "BadgeErr"}.get(kind, "BadgeInfo")
+    badge.setText(text)
+    badge.setObjectName(obj)
+    badge.style().unpolish(badge)
+    badge.style().polish(badge)
 
 
 class DashboardView(QWidget):
@@ -41,77 +74,102 @@ class DashboardView(QWidget):
     dry_run_clicked = Signal()
     open_wizard_clicked = Signal()
     refresh_token_clicked = Signal()
+    open_compose_clicked = Signal()
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 22)
-        root.setSpacing(16)
+        root.setContentsMargins(26, 22, 26, 22)
+        root.setSpacing(18)
 
-        header = QHBoxLayout()
-        title_box = QVBoxLayout()
-        h = QLabel("대시보드")
-        h.setStyleSheet("font-size:22px;font-weight:700;")
-        sub = QLabel(f"대상 계정: @{ctx.config.instagram.target_username} · 예약: {', '.join(ctx.config.schedule.times)} ({ctx.config.schedule.timezone})")
-        sub.setStyleSheet("color:#64748b;")
-        self.sub_label = sub
-        title_box.addWidget(h)
-        title_box.addWidget(sub)
-        header.addLayout(title_box)
-        header.addStretch()
+        # 그라데이션 히어로 카드
+        hero = QFrame()
+        hero.setObjectName("HeroCard")
+        apply_elevation(hero, blur=26, alpha=38, offset_y=8)
+        h_lay = QVBoxLayout(hero)
+        h_lay.setContentsMargins(26, 24, 26, 22)
+        h_lay.setSpacing(8)
 
-        btn_wizard = QPushButton("초기 설정 마법사")
-        btn_wizard.setObjectName("SecondaryBtn")
-        btn_wizard.clicked.connect(self.open_wizard_clicked.emit)
-        btn_dry = QPushButton("드라이런 테스트")
-        btn_dry.setObjectName("SecondaryBtn")
-        btn_dry.clicked.connect(self.dry_run_clicked.emit)
-        btn_run = QPushButton("지금 1건 업로드")
-        btn_run.setObjectName("PrimaryBtn")
+        hero_top = QHBoxLayout()
+        t_box = QVBoxLayout()
+        self.lbl_hero_title = QLabel("올리기도우미 스튜디오")
+        self.lbl_hero_title.setObjectName("HeroTitle")
+        self.sub_label = QLabel("")
+        self.sub_label.setObjectName("HeroSub")
+        t_box.addWidget(self.lbl_hero_title)
+        t_box.addWidget(self.sub_label)
+        hero_top.addLayout(t_box)
+        hero_top.addStretch()
+
+        self.lbl_hero_next = QLabel("다음 예약 확인 중")
+        self.lbl_hero_next.setStyleSheet(
+            "background:rgba(255,255,255,0.2);color:#ffffff;border-radius:14px;padding:7px 14px;font-weight:700;"
+        )
+        hero_top.addWidget(self.lbl_hero_next, alignment=Qt.AlignmentFlag.AlignTop)
+        h_lay.addLayout(hero_top)
+
+        h_lay.addSpacing(8)
+        cta_row = QHBoxLayout()
+        btn_compose = QPushButton("✍ 직접 작성 · 예약")
+        btn_compose.setObjectName("HeroBtn")
+        btn_compose.clicked.connect(self.open_compose_clicked.emit)
+        btn_run = QPushButton("🚀 지금 1건 업로드")
+        btn_run.setObjectName("HeroGhostBtn")
         btn_run.clicked.connect(self.run_now_clicked.emit)
-        header.addWidget(btn_wizard)
-        header.addWidget(btn_dry)
-        header.addWidget(btn_run)
-        root.addLayout(header)
+        btn_dry = QPushButton("드라이런 테스트")
+        btn_dry.setObjectName("HeroGhostBtn")
+        btn_dry.clicked.connect(self.dry_run_clicked.emit)
+        btn_wizard = QPushButton("초기 설정 마법사")
+        btn_wizard.setObjectName("HeroGhostBtn")
+        btn_wizard.clicked.connect(self.open_wizard_clicked.emit)
+        for b in (btn_compose, btn_run, btn_dry, btn_wizard):
+            cta_row.addWidget(b)
+        cta_row.addStretch()
+        h_lay.addLayout(cta_row)
+        root.addWidget(hero)
 
+        # KPI 4카드
         grid = QGridLayout()
-        grid.setSpacing(12)
-        c_next, self.lbl_next = _make_card("다음 예약 실행", "-")
-        c_pend, self.lbl_pending = _make_card("대기 폴더", "0")
-        c_done, self.lbl_done = _make_card("게시 완료 (_완료)", "0")
-        c_fail, self.lbl_failed = _make_card("실패 / 확인 필요", "0")
+        grid.setSpacing(14)
+        c_next, self.lbl_next = _make_card("다음 예약 시각", "-", "#6366f1")
+        c_direct, self.lbl_direct = _make_card("직접 예약 대기", "0", "#ec4899")
+        c_pend, self.lbl_pending = _make_card("드라이브 대기 폴더", "0", "#f59e0b")
+        c_done, self.lbl_done = _make_card("누적 게시 완료", "0", "#10b981")
         grid.addWidget(c_next, 0, 0)
-        grid.addWidget(c_pend, 0, 1)
-        grid.addWidget(c_done, 0, 2)
-        grid.addWidget(c_fail, 0, 3)
+        grid.addWidget(c_direct, 0, 1)
+        grid.addWidget(c_pend, 0, 2)
+        grid.addWidget(c_done, 0, 3)
         root.addLayout(grid)
 
+        # 연동 상태 카드
         status_card = QFrame()
         status_card.setObjectName("Card")
+        apply_elevation(status_card, blur=18, alpha=14, offset_y=4)
         s_lay = QVBoxLayout(status_card)
-        s_lay.setContentsMargins(16, 14, 16, 14)
-        s_title = QLabel("연동 상태")
-        s_title.setStyleSheet("font-size:14px;font-weight:700;")
-        s_lay.addWidget(s_title)
+        s_lay.setContentsMargins(20, 18, 20, 18)
+        s_lay.setSpacing(12)
 
-        self.lbl_drive = QLabel()
-        self.lbl_meta = QLabel()
-        self.lbl_gas = QLabel()
-        self.lbl_ai = QLabel()
-        self.lbl_chrome = QLabel()
-        for lbl in (self.lbl_drive, self.lbl_meta, self.lbl_gas, self.lbl_ai, self.lbl_chrome):
-            lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            s_lay.addWidget(lbl)
-
-        btn_row = QHBoxLayout()
-        btn_tok = QPushButton("로그인된 Chrome으로 Meta 토큰 갱신")
+        s_head = QHBoxLayout()
+        s_title = QLabel("시스템 · 서비스 연동 상태")
+        s_title.setObjectName("SectionTitle")
+        btn_tok = QPushButton("Meta 토큰 갱신 열기")
         btn_tok.setObjectName("SecondaryBtn")
         btn_tok.clicked.connect(self.refresh_token_clicked.emit)
-        btn_row.addWidget(btn_tok)
-        btn_row.addStretch()
-        s_lay.addLayout(btn_row)
+        s_head.addWidget(s_title)
+        s_head.addStretch()
+        s_head.addWidget(btn_tok)
+        s_lay.addLayout(s_head)
+
+        r1, self.lbl_drive, self.bdg_drive = _status_row("Google Drive")
+        r2, self.lbl_meta, self.bdg_meta = _status_row("Meta Graph API")
+        r3, self.lbl_gas, self.bdg_gas = _status_row("Google Apps Script")
+        r4, self.lbl_ai, self.bdg_ai = _status_row("AI 캡션 · 템플릿")
+        r5, self.lbl_browser, self.bdg_browser = _status_row("브라우저 제어 엔진")
+        for r in (r1, r2, r3, r4, r5):
+            s_lay.addLayout(r)
+
         root.addWidget(status_card)
         root.addStretch()
 
@@ -121,36 +179,63 @@ class DashboardView(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
+        cfg = self.ctx.config
         self.sub_label.setText(
-            f"대상 계정: @{self.ctx.config.instagram.target_username} · "
-            f"예약: {', '.join(self.ctx.config.schedule.times)} ({self.ctx.config.schedule.timezone}) · "
-            f"합성: {self.ctx.config.template.compose_mode.value}"
+            f"@{cfg.instagram.target_username} · 정기 예약: {', '.join(cfg.schedule.times) or '없음'} "
+            f"({cfg.schedule.timezone}) · 합성: {cfg.template.compose_mode.value}"
         )
         nxt = self.ctx.scheduler.next_run_time()
-        self.lbl_next.setText(nxt.strftime("%m/%d %H:%M") if nxt else ("일시정지" if self.ctx.scheduler.paused else "비활성"))
+        next_str = nxt.strftime("%m/%d %H:%M") if nxt else ("일시정지" if self.ctx.scheduler.paused else "비활성")
+        self.lbl_next.setText(next_str)
+        self.lbl_hero_next.setText(f"다음 업로드 · {next_str}")
+
         counts = self.ctx.job_repo.summary_counts()
         self.lbl_pending.setText(str(counts.get("PENDING", 0) + counts.get("READY", 0)))
-        self.lbl_done.setText(str(counts.get("COMPLETED", 0)))
-        self.lbl_failed.setText(str(counts.get("FAILED", 0) + counts.get("PAUSED", 0)))
+        self.lbl_direct.setText(str(self.ctx.direct_repo.count_scheduled()))
+        total_done = counts.get("COMPLETED", 0) + self.ctx.direct_repo.count_completed()
+        self.lbl_done.setText(str(total_done))
 
         snap = self.ctx.secrets.snapshot_status()
-        self.lbl_drive.setText(
-            f"• Google Drive: {'연결됨' if snap[GOOGLE_OAUTH_TOKEN_JSON] else '미설정'} "
-            f"(대기열: {self.ctx.config.drive.queue_folder_name} / 템플릿: {self.ctx.config.drive.templates_folder_name})"
-        )
-        self.lbl_meta.setText(
-            f"• Meta Graph API: {'토큰 저장됨' if snap[META_LONG_LIVED_TOKEN] else '미설정'} (@{self.ctx.config.instagram.target_username})"
-        )
-        self.lbl_gas.setText(
-            f"• Google Apps Script: {'연결됨' if self.ctx.config.gas.web_app_url else '미설정 (로컬 전용 실행)'}"
-        )
+        if snap[GOOGLE_OAUTH_TOKEN_JSON]:
+            self.lbl_drive.setText(f"대기열: {cfg.drive.queue_folder_name} / 템플릿: {cfg.drive.templates_folder_name}")
+            _set_badge(self.bdg_drive, "연결됨", "ok")
+        else:
+            self.lbl_drive.setText(f"폴더 설정: {cfg.drive.queue_folder_name} (OAuth 미인증)")
+            _set_badge(self.bdg_drive, "설정 필요", "warn")
+
+        if snap[META_LONG_LIVED_TOKEN]:
+            self.lbl_meta.setText(f"@{cfg.instagram.target_username} 장기 토큰 Keyring 저장 완료")
+            _set_badge(self.bdg_meta, "연결됨", "ok")
+        else:
+            self.lbl_meta.setText(f"@{cfg.instagram.target_username} 액세스 토큰 미등록")
+            _set_badge(self.bdg_meta, "설정 필요", "warn")
+
+        if cfg.gas.web_app_url:
+            self.lbl_gas.setText("PC 오프라인 시 15분 백업 트리거 연동됨")
+            _set_badge(self.bdg_gas, "연동됨", "ok")
+        else:
+            self.lbl_gas.setText("미설정 (로컬 스케줄러 단독 동작)")
+            _set_badge(self.bdg_gas, "로컬 전용", "info")
+
         ai_modes = []
         if snap[GEMINI_API_KEY]:
             ai_modes.append("Gemini API")
         if snap[CLAUDE_API_KEY]:
             ai_modes.append("Claude API")
-        if not ai_modes:
-            ai_modes.append("Chrome 웹 Fallback (Gemini/Claude)")
-        self.lbl_ai.setText(f"• AI 캡션/템플릿: {', '.join(ai_modes)}")
-        cdp_state = "CDP 활성" if self.ctx.chrome.is_cdp_alive(timeout=0.4) else "대기 중 (필요 시 자동 실행)"
-        self.lbl_chrome.setText(f"• Google Chrome 제어: {cdp_state} (포트 {self.ctx.config.chrome.debug_port})")
+        if ai_modes:
+            self.lbl_ai.setText(f"API 우선 ({', '.join(ai_modes)}) → 실패 시 브라우저 웹 Fallback")
+            _set_badge(self.bdg_ai, "API 활성", "ok")
+        else:
+            self.lbl_ai.setText("API 키 없음 → 브라우저 웹(Gemini/Claude) 자동 전환")
+            _set_badge(self.bdg_ai, "웹 Fallback", "info")
+
+        engine = self.ctx.chrome.active_engine_label()
+        if self.ctx.chrome.is_cdp_alive(timeout=0.35):
+            self.lbl_browser.setText(f"{engine} · CDP 포트 {cfg.chrome.debug_port} 활성")
+            _set_badge(self.bdg_browser, "활성", "ok")
+        elif self.ctx.chrome.is_browser_ready():
+            self.lbl_browser.setText(f"{engine} · 사용 준비 완료")
+            _set_badge(self.bdg_browser, "준비됨", "ok")
+        else:
+            self.lbl_browser.setText(f"{engine} · 브라우저 설치 또는 경로 지정 필요")
+            _set_badge(self.bdg_browser, "설치 필요", "warn")
