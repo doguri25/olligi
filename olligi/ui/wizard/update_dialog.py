@@ -18,43 +18,52 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from olligi.core.updater import (
-    UpdateInfo,
-    download_update_asset,
-    format_bytes,
-    launch_downloaded_installer,
-)
+from olligi.core.updater import UpdateInfo, download_update_asset, format_bytes
 from olligi.ui.icons import make_brand_pixmap, svg_icon
 from olligi.version import APP_AUTHOR_CREDIT, APP_NAME
 
 
-class _DownloadWorker(QThread):
+class UpdateDownloadWorker(QThread):
+    """설치 파일만 받아 두고 경로를 알린다 (설치는 앱 종료 시 진행)."""
+
     progress = Signal(int, int)  # received, total
-    finished_ok = Signal(str)
+    finished_ok = Signal(str)  # installer path
     failed = Signal(str)
 
     def __init__(self, info: UpdateInfo) -> None:
         super().__init__()
         self.info = info
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        """앱 종료 시 다음 청크에서 다운로드를 멈춘다 (실행 중 QThread 파괴로 인한 강제 종료 방지)."""
+        self._cancelled = True
+
+    def _on_progress(self, received: int, total: int) -> None:
+        if self._cancelled:
+            raise RuntimeError("업데이트 다운로드가 취소되었습니다.")
+        self.progress.emit(received, total)
 
     def run(self) -> None:
         try:
-            path = download_update_asset(self.info, progress_cb=self.progress.emit)
-            msg = launch_downloaded_installer(path)
-            self.finished_ok.emit(msg)
+            path = download_update_asset(self.info, progress_cb=self._on_progress)
+            self.finished_ok.emit(str(path))
         except Exception as exc:
             self.failed.emit(str(exc))
 
 
 class UpdateDialog(QDialog):
-    """새 버전 안내, 릴리즈 노트 확인, 원클릭 다운로드·설치 실행."""
+    """새 버전 안내, 릴리즈 노트 확인, 다운로드 후 앱 종료(또는 즉시 재시작) 시 자동 설치."""
 
     version_skipped = Signal(str)
+    installer_ready = Signal(str)  # 받아 둔 설치 파일 경로
+    restart_requested = Signal()
 
-    def __init__(self, info: UpdateInfo, parent: QWidget | None = None) -> None:
+    def __init__(self, info: UpdateInfo, parent: QWidget | None = None, ready_path: str = "") -> None:
         super().__init__(parent)
         self.info = info
-        self._worker: _DownloadWorker | None = None
+        self._ready_path = ready_path
+        self._worker: UpdateDownloadWorker | None = None
 
         self.setWindowTitle(f"{APP_NAME} 업데이트")
         self.resize(620, 480)
@@ -122,11 +131,15 @@ class UpdateDialog(QDialog):
         btn_web.setIcon(svg_icon("browser", "#4f46e5", 17))
         btn_web.setIconSize(QSize(17, 17))
         btn_web.clicked.connect(lambda: webbrowser.open(info.release_url))
-        self.btn_download = QPushButton("  지금 다운로드 및 설치")
+        self.btn_download = QPushButton(
+            "  지금 재시작하여 설치" if ready_path else "  다운로드 (앱 종료 시 자동 설치)"
+        )
         self.btn_download.setObjectName("PrimaryBtn")
         self.btn_download.setIcon(svg_icon("download", "#ffffff", 18))
         self.btn_download.setIconSize(QSize(18, 18))
-        self.btn_download.setEnabled(bool(info.download_url))
+        self.btn_download.setEnabled(bool(ready_path or info.download_url))
+        if ready_path:
+            self.lbl_status.setText("설치 파일이 준비되어 있습니다 · 앱을 종료하면 자동으로 설치됩니다.")
         self.btn_download.clicked.connect(self._start_download)
 
         btn_row.addWidget(btn_skip)
@@ -140,13 +153,17 @@ class UpdateDialog(QDialog):
         self.reject()
 
     def _start_download(self) -> None:
+        if self._ready_path:
+            self.restart_requested.emit()
+            self.accept()
+            return
         if self._worker and self._worker.isRunning():
             return
         self.btn_download.setEnabled(False)
         self.progress_bar.setVisible(True)
         self.progress_bar.setValue(0)
         self.lbl_status.setText("업데이트 파일을 다운로드하는 중입니다…")
-        self._worker = _DownloadWorker(self.info)
+        self._worker = UpdateDownloadWorker(self.info)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_ok.connect(self._on_done)
         self._worker.failed.connect(self._on_failed)
@@ -160,10 +177,22 @@ class UpdateDialog(QDialog):
         else:
             self.lbl_status.setText(f"다운로드 중… {format_bytes(received)}")
 
-    def _on_done(self, msg: str) -> None:
+    def _on_done(self, path: str) -> None:
         self.progress_bar.setValue(100)
-        self.lbl_status.setText("다운로드 및 설치 실행 완료")
-        QMessageBox.information(self, "업데이트 준비 완료", msg)
+        self._ready_path = path
+        self.installer_ready.emit(path)
+        self.lbl_status.setText("다운로드 완료 · 앱을 종료하면 자동으로 설치됩니다.")
+        box = QMessageBox(self)
+        box.setWindowTitle("업데이트 준비 완료")
+        box.setText(
+            f"v{self.info.latest_version} 설치 파일을 받았습니다.\n"
+            "지금 재시작하면 바로 설치 후 새 버전이 열리고, '나중에'를 누르면 앱을 종료할 때 자동으로 설치됩니다."
+        )
+        btn_now = box.addButton("지금 재시작하여 설치", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("나중에 (종료 시 설치)", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is btn_now:
+            self.restart_requested.emit()
         self.accept()
 
     def _on_failed(self, err: str) -> None:

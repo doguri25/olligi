@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QSize, QThread, QTime, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -151,6 +154,9 @@ class SettingsView(QWidget):
         self.chk_auto_update = QCheckBox("앱 시작 시 자동으로 새 버전 업데이트 확인 (GitHub Releases)")
         self.chk_auto_update.setChecked(self.ctx.config.updates.auto_check_on_startup)
         lay.addWidget(self.chk_auto_update)
+        self.chk_auto_install = QCheckBox("새 버전을 백그라운드로 받아 두고, 앱을 종료하면 자동으로 설치")
+        self.chk_auto_install.setChecked(self.ctx.config.updates.auto_install_on_quit)
+        lay.addWidget(self.chk_auto_install)
 
         upd_row = QHBoxLayout()
         self.lbl_last_checked = QLabel()
@@ -657,6 +663,25 @@ class SettingsView(QWidget):
             "Meta App Secret",
             with_link_buttons(self.ed_meta_secret, [("앱 설정", META_APPS_CONSOLE_URL)], theme=theme),
         )
+        easy_row = QWidget()
+        er = QHBoxLayout(easy_row)
+        er.setContentsMargins(0, 0, 0, 0)
+        btn_clip_fill = QPushButton("  클립보드로 한 번에 채우기")
+        btn_clip_fill.setObjectName("SecondaryBtn")
+        btn_clip_fill.setIcon(svg_icon("clipboard", theme_icon_color(theme, "accent"), 17))
+        btn_clip_fill.setIconSize(QSize(17, 17))
+        btn_clip_fill.setToolTip("토큰 · .env · JSON 텍스트를 복사한 뒤 누르면 토큰 / App ID / App Secret / IG ID 칸을 자동으로 채웁니다.")
+        btn_clip_fill.clicked.connect(self._fill_meta_from_clipboard)
+        btn_chrome_auto = QPushButton("  Chrome 자동 가져오기")
+        btn_chrome_auto.setObjectName("PrimaryBtn")
+        btn_chrome_auto.setIcon(svg_icon("browser", "#ffffff", 17))
+        btn_chrome_auto.setIconSize(QSize(17, 17))
+        btn_chrome_auto.setToolTip("Chrome을 직접 조작해 Meta App ID · App Secret · 액세스 토큰을 가져와 계정을 연결합니다.")
+        btn_chrome_auto.clicked.connect(self._open_chrome_auto_connect)
+        er.addWidget(btn_clip_fill)
+        er.addWidget(btn_chrome_auto)
+        er.addStretch()
+        f.addRow("토큰 · API 간편 입력", easy_row)
         f.addRow(
             "GAS Web App URL",
             with_link_buttons(self.ed_gas_url, [("GAS 열기", GAS_HOME_URL)], theme=theme),
@@ -673,6 +698,46 @@ class SettingsView(QWidget):
             ),
         )
         return w
+
+    def _fill_meta_from_clipboard(self) -> None:
+        from olligi.providers.meta_oauth import parse_meta_credentials_blob
+
+        parsed = parse_meta_credentials_blob(QApplication.clipboard().text())
+        targets = (
+            ("access_token", self.ed_meta_token, "토큰"),
+            ("app_id", self.ed_meta_app_id, "App ID"),
+            ("app_secret", self.ed_meta_secret, "App Secret"),
+            ("ig_user_id", self.ed_meta_ig_id, "IG User ID"),
+        )
+        filled: list[str] = []
+        for key, field, label in targets:
+            if parsed.get(key):
+                field.setText(parsed[key])
+                filled.append(label)
+        if not filled:
+            QMessageBox.information(
+                self,
+                "클립보드 확인",
+                "클립보드에서 토큰(EA... / IG...)이나 APP_ID · APP_SECRET 값을 찾지 못했습니다.\n"
+                "토큰 또는 .env / JSON 텍스트를 복사한 뒤 다시 눌러 주세요.",
+            )
+            return
+        QMessageBox.information(
+            self,
+            "자동 채우기 완료",
+            f"채운 항목: {', '.join(filled)}\n'설정 저장'을 누르면 OS Keyring에 안전하게 저장됩니다.",
+        )
+
+    def _open_chrome_auto_connect(self) -> None:
+        from olligi.ui.wizard.account_connect_dialog import AccountConnectDialog
+
+        dlg = AccountConnectDialog(self.ctx, parent=self)
+        if dlg.exec():
+            self.ed_meta_app_id.setText(self.ctx.secrets.get(META_APP_ID) or "")
+            if dlg.added_profiles:
+                self.ed_meta_ig_id.setText(dlg.added_profiles[0].ig_user_id)
+            self.refresh_accounts()
+            self.settings_saved.emit()
 
     @staticmethod
     def _double_row(a: QWidget, b: QWidget) -> QWidget:
@@ -773,6 +838,15 @@ class SettingsView(QWidget):
         cfg.ui.theme = new_theme  # type: ignore[assignment]
         if hasattr(self, "chk_auto_update"):
             cfg.updates.auto_check_on_startup = self.chk_auto_update.isChecked()
+            cfg.updates.auto_install_on_quit = self.chk_auto_install.isChecked()
+            if not cfg.updates.auto_install_on_quit and cfg.updates.pending_installer_path:
+                # 자동 설치를 끄면 받아 둔 설치 예약도 취소
+                try:
+                    Path(cfg.updates.pending_installer_path).unlink(missing_ok=True)
+                except OSError:
+                    pass  # 실행 중인 설치 파일은 지울 수 없음 (예약만 취소)
+                cfg.updates.pending_installer_path = ""
+                cfg.updates.pending_version = ""
 
         cfg.media_hosting.strategy = HostingStrategy(self.cb_host.currentData())
         cfg.media_hosting.s3_endpoint_url = self.ed_s3_endpoint.text().strip()

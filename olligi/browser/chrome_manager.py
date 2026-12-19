@@ -107,6 +107,7 @@ def read_clipboard_text() -> str:
                 capture_output=True,
                 text=True,
                 timeout=2.0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # 폴링 중 콘솔 창 깜빡임 방지
             )
             return res.stdout if res.returncode == 0 else ""
         for cmd in (

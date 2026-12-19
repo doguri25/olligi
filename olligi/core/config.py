@@ -213,8 +213,12 @@ class UIConfig(BaseModel):
 
 class UpdateConfig(BaseModel):
     auto_check_on_startup: bool = True
+    auto_install_on_quit: bool = True
     skipped_version: str = ""
     last_checked_at: str = ""
+    pending_installer_path: str = ""
+    pending_version: str = ""
+    install_attempted_version: str = ""
 
 
 class AppConfig(BaseModel):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
@@ -21,7 +23,15 @@ from PySide6.QtWidgets import (
 )
 
 from olligi.app_context import AppContext
-from olligi.core.updater import UpdateInfo, check_for_updates, utc_now_iso
+from olligi.core.updater import (
+    UpdateInfo,
+    can_self_install,
+    check_for_updates,
+    is_newer_version,
+    launch_downloaded_installer,
+    schedule_install_on_exit,
+    utc_now_iso,
+)
 from olligi.providers.base import UserActionRequiredError
 from olligi.ui.icons import make_brand_pixmap, svg_icon, theme_icon_color
 from olligi.ui.mac_chrome import install_mac_chrome
@@ -29,7 +39,7 @@ from olligi.ui.styles import get_stylesheet
 from olligi.ui.tray import OlligiTray, make_app_icon
 from olligi.ui.views.dashboard_view import DashboardView
 from olligi.ui.widgets.account_picker import MacAccountPicker
-from olligi.version import APP_AUTHOR_CREDIT, APP_NAME, APP_VERSION
+from olligi.version import APP_AUTHOR_CREDIT, APP_NAME, APP_REPO, APP_VERSION
 
 if TYPE_CHECKING:
     from olligi.ui.views.compose_view import ComposeView
@@ -37,6 +47,9 @@ if TYPE_CHECKING:
     from olligi.ui.views.queue_view import QueueView
     from olligi.ui.views.settings_view import SettingsView
     from olligi.ui.views.template_studio_view import TemplateStudioView
+    from olligi.ui.wizard.update_dialog import UpdateDownloadWorker
+
+logger = logging.getLogger(__name__)
 
 
 class PipelineWorker(QThread):
@@ -116,6 +129,9 @@ class MainWindow(QMainWindow):
         self._caption_worker: CaptionWorker | None = None
         self._update_worker: UpdateCheckWorker | None = None
         self._available_update: UpdateInfo | None = None
+        self._bg_download: UpdateDownloadWorker | None = None
+        self._bg_download_version = ""
+        self._restart_for_update = False
         self._force_quit = False
 
         # 지연 생성 뷰 백킹 필드
@@ -260,6 +276,11 @@ class MainWindow(QMainWindow):
             self.tray.show()
 
         self._refresh_nav_icons(ctx.config.ui.theme)
+
+        # 받아 둔 업데이트는 앱이 어떤 경로로 종료되든(트레이 종료 · Cmd+Q · 재시작) 종료 직후 자동 설치
+        if isinstance(app_inst, QApplication):
+            app_inst.aboutToQuit.connect(self._install_pending_update_on_quit)
+        self._restore_pending_update()
 
         # 비차단 자동 업데이트 확인 (앱 첫 화면이 뜬 뒤 3초 후 백그라운드 실행)
         if ctx.config.updates.auto_check_on_startup:
@@ -451,10 +472,21 @@ class MainWindow(QMainWindow):
         skipped = self.ctx.config.updates.skipped_version
         if info.has_update and (manual or info.latest_version != skipped):
             self._available_update = info
-            self.btn_update_banner.setText(f"  새 버전 v{info.latest_version} 업데이트")
-            self.btn_update_banner.setVisible(True)
+            if self._pending_update_path(info.latest_version):
+                self._show_update_ready(info.latest_version)
+            else:
+                self.btn_update_banner.setText(f"  새 버전 v{info.latest_version} 업데이트")
+                self.btn_update_banner.setVisible(True)
             if manual:
                 self._open_update_dialog()
+            elif (
+                self.ctx.config.updates.auto_install_on_quit
+                and info.download_url
+                and info.latest_version != self.ctx.config.updates.install_attempted_version
+                and can_self_install() is not None
+            ):
+                # 같은 버전 자동 설치는 한 번만 시도 (실패 시 매 종료마다 반복 설치되는 것 방지)
+                self._download_update_in_background(info)
             else:
                 self.tray.notify(APP_NAME, f"새 버전 v{info.latest_version}을 사용할 수 있습니다.")
         elif manual:
@@ -469,19 +501,152 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "업데이트 확인 실패", f"업데이트 서버에 연결하지 못했습니다.\n{err}")
 
     def _open_update_dialog(self) -> None:
-        if not self._available_update:
+        if self._bg_download and self._bg_download.isRunning():
+            QMessageBox.information(
+                self,
+                "업데이트 받는 중",
+                f"새 버전 v{self._bg_download_version}을 백그라운드에서 받는 중입니다.\n완료되면 앱을 종료할 때 자동으로 설치됩니다.",
+            )
+            return
+        u = self.ctx.config.updates
+        info = self._available_update
+        if info is None and self._pending_update_path(u.pending_version):
+            # 이전 실행에서 받아 둔 설치 파일만 있는 경우
+            info = UpdateInfo(
+                current_version=APP_VERSION,
+                latest_version=u.pending_version,
+                has_update=True,
+                release_url=f"{APP_REPO}/releases/latest",
+                asset_name=Path(u.pending_installer_path).name,
+            )
+        if info is None:
             return
         from olligi.ui.wizard.update_dialog import UpdateDialog
 
-        dlg = UpdateDialog(self._available_update, parent=self)
+        ready = self._pending_update_path(info.latest_version)
+        dlg = UpdateDialog(info, parent=self, ready_path=str(ready) if ready else "")
 
         def _on_skip(ver: str) -> None:
             self.ctx.config.updates.skipped_version = ver
-            self.ctx.save_config()
+            if self.ctx.config.updates.pending_version == ver:
+                self._clear_pending_update()
+            else:
+                self.ctx.save_config()
             self.btn_update_banner.setVisible(False)
 
         dlg.version_skipped.connect(_on_skip)
+        dlg.installer_ready.connect(self._on_installer_ready)
+        dlg.restart_requested.connect(self._restart_to_update)
         dlg.exec()
+
+    def _restart_to_update(self) -> None:
+        self._restart_for_update = True
+        self._quit_app()
+
+    # ── 종료 시 자동 설치 ───────────────────────────────────────────
+    def _pending_update_path(self, version: str) -> Path | None:
+        u = self.ctx.config.updates
+        if not u.pending_installer_path or not version or u.pending_version != version:
+            return None
+        path = Path(u.pending_installer_path)
+        return path if path.exists() and is_newer_version(version, APP_VERSION) else None
+
+    def _clear_pending_update(self, delete_file: bool = True) -> None:
+        u = self.ctx.config.updates
+        if u.pending_installer_path and delete_file:
+            try:
+                Path(u.pending_installer_path).unlink(missing_ok=True)
+            except OSError:
+                pass  # Windows: 설치 프로그램이 아직 실행 중이면 지울 수 없음 (다음 다운로드가 덮어씀)
+        u.pending_installer_path = ""
+        u.pending_version = ""
+        self.ctx.save_config()
+
+    def _restore_pending_update(self) -> None:
+        """시작 시: 이미 설치된(또는 사라진) 대기 설치 파일은 정리하고, 남은 것은 '종료 시 설치' 배너로 표시."""
+        u = self.ctx.config.updates
+        if not u.pending_installer_path:
+            return
+        if self._pending_update_path(u.pending_version) and u.install_attempted_version != u.pending_version:
+            self._show_update_ready(u.pending_version)
+            return
+        if self._pending_update_path(u.pending_version):
+            # 지난 종료 때 설치를 시도했는데 아직 구버전 → 실패(UAC 거부 · 인증 취소 등). 다시 자동 시도하지 않는다.
+            logger.warning("v%s 자동 설치가 완료되지 않아 대기 상태를 비웁니다.", u.pending_version)
+            self.tray.notify(
+                APP_NAME,
+                f"v{u.pending_version} 자동 설치가 완료되지 않았습니다. '새 버전 업데이트'에서 다시 설치할 수 있습니다.",
+            )
+            # 설치 프로그램이 아직 UAC · 인증 대기 중일 수 있으므로 파일은 지우지 않는다.
+            self._clear_pending_update(delete_file=False)
+            return
+        self._clear_pending_update()
+
+    def _show_update_ready(self, version: str) -> None:
+        self.btn_update_banner.setText(f"  v{version} 준비됨 · 종료 시 자동 설치")
+        self.btn_update_banner.setVisible(True)
+
+    def _download_update_in_background(self, info: UpdateInfo) -> None:
+        if self._pending_update_path(info.latest_version):
+            return
+        if self._bg_download and self._bg_download.isRunning():
+            return
+        from olligi.ui.wizard.update_dialog import UpdateDownloadWorker
+
+        self._bg_download_version = info.latest_version
+        self._bg_download = UpdateDownloadWorker(info)
+        self._bg_download.finished_ok.connect(self._on_bg_update_downloaded)
+        self._bg_download.failed.connect(self._on_bg_update_failed)
+        self._bg_download.start()
+
+    def _on_bg_update_downloaded(self, path: str) -> None:
+        if not self.ctx.config.updates.auto_install_on_quit:  # 받는 도중 설정에서 자동 설치를 끈 경우
+            self.tray.notify(APP_NAME, f"새 버전 v{self._bg_download_version}을 사용할 수 있습니다.")
+            return
+        self._set_pending_update(path, self._bg_download_version)
+        self.tray.notify(
+            APP_NAME,
+            f"새 버전 v{self._bg_download_version}을 받아 두었습니다. 앱을 종료하면 자동으로 설치됩니다.",
+        )
+
+    def _on_bg_update_failed(self, err: str) -> None:
+        logger.warning("업데이트 백그라운드 다운로드 실패: %s", err)
+        self.tray.notify(APP_NAME, f"새 버전 v{self._bg_download_version}을 사용할 수 있습니다.")
+
+    def _on_installer_ready(self, path: str) -> None:
+        version = self._available_update.latest_version if self._available_update else ""
+        self._set_pending_update(path, version)
+
+    def _set_pending_update(self, path: str, version: str) -> None:
+        u = self.ctx.config.updates
+        u.pending_installer_path = path
+        u.pending_version = version
+        if u.install_attempted_version == version:
+            u.install_attempted_version = ""  # 사용자가 직접 다시 받은 경우 한 번 더 시도 허용
+        self.ctx.save_config()
+        self._show_update_ready(version)
+
+    def _install_pending_update_on_quit(self) -> None:
+        if self._bg_download and self._bg_download.isRunning():
+            self._bg_download.cancel()
+            self._bg_download.wait(3000)
+        u = self.ctx.config.updates
+        path = self._pending_update_path(u.pending_version)
+        if path is None or u.install_attempted_version == u.pending_version:
+            return  # 같은 버전 자동 설치는 한 번만 (다시 시도는 사용자가 업데이트 창에서 직접 받을 때)
+        try:
+            if schedule_install_on_exit(path, relaunch=self._restart_for_update):
+                logger.info("종료 후 자동 설치 예약: %s", path.name)
+                u.install_attempted_version = u.pending_version
+                self.ctx.save_config()
+                return
+            # 소스 실행 · 설치 폴더 권한 없음: 설치 파일만 열고, 매 종료마다 반복되지 않게 대기 상태를 비운다.
+            launch_downloaded_installer(path)
+            u.pending_installer_path = ""
+            u.pending_version = ""
+            self.ctx.save_config()
+        except Exception:
+            logger.exception("종료 시 업데이트 설치 실행 실패")
 
     def _run_async(self, fn) -> None:
         if self._worker and self._worker.isRunning():

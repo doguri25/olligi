@@ -92,7 +92,7 @@ class SetupWizard(QWizard):
         page.setTitle("2단계: Meta Developers & Instagram 계정 간편 연결")
         lay = QVBoxLayout(page)
 
-        btn_easy = QPushButton("  간편 계정 연결 마법사 열기 (1-클릭 로그인 / 토큰 붙여넣기)")
+        btn_easy = QPushButton("  간편 계정 연결 열기 (Chrome 자동 가져오기 / 붙여넣기 · 파일)")
         btn_easy.setObjectName("PrimaryBtn")
         btn_easy.setIcon(svg_icon("bolt", "#ffffff", 18))
         btn_easy.setIconSize(QSize(18, 18))

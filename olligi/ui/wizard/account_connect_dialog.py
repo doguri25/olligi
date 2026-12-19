@@ -1,9 +1,10 @@
-"""간편 Meta / Instagram 계정 연결 다이얼로그 (3-Way: 1-클릭 OAuth / 스마트 붙여넣기 / 브라우저 자동 감지)."""
+"""간편 Meta / Instagram 계정 연결 다이얼로그 (Chrome 자동 가져오기 / 스마트 붙여넣기 · 파일 / 1-클릭 OAuth)."""
 
 from __future__ import annotations
 
 import threading
 import uuid
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt, QThread, Signal
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -96,39 +98,60 @@ class _SmartLookupWorker(QThread):
             self.failed.emit(str(exc))
 
 
+# Chrome 탭 실행 방식: 자동 조작(App ID · Secret · 토큰 모두) / 사용 중인 Chrome 토큰 감지만
+CAPTURE_AUTO_CHROME = "auto_chrome"
+CAPTURE_AUTO_BUILTIN = "auto_builtin"
+CAPTURE_WATCH_REAL = "watch_real"
+
+
 class _ExplorerCaptureWorker(QThread):
     finished_ok = Signal(dict)
     failed = Signal(str)
     status_changed = Signal(str)
+    creds_collected = Signal(dict)
 
     def __init__(
         self,
         ctx: AppContext,
         app_id: str,
         app_secret: str,
-        use_real_chrome: bool = True,
+        mode: str = CAPTURE_AUTO_CHROME,
         cancel_event: threading.Event | None = None,
     ) -> None:
         super().__init__()
         self.ctx = ctx
         self.app_id = app_id
         self.app_secret = app_secret
-        self.use_real_chrome = use_real_chrome
+        self.mode = mode
         self.cancel_event = cancel_event
 
     def run(self) -> None:
+        api_version = self.ctx.config.instagram.graph_api_version
         try:
-            found = self.ctx.meta_setup.capture_token_from_graph_explorer(
-                timeout_seconds=180,
-                use_real_chrome=self.use_real_chrome,
-                cancel_event=self.cancel_event,
-                status_callback=self.status_changed.emit,
-            )
+            if self.mode == CAPTURE_WATCH_REAL:
+                found = self.ctx.meta_setup.capture_token_from_graph_explorer(
+                    timeout_seconds=180,
+                    use_real_chrome=True,
+                    cancel_event=self.cancel_event,
+                    status_callback=self.status_changed.emit,
+                )
+                found.update(app_id=self.app_id, app_secret=self.app_secret)
+            else:
+                found = self.ctx.meta_setup.auto_collect_meta_credentials(
+                    use_builtin=(self.mode == CAPTURE_AUTO_BUILTIN),
+                    known_app_id=self.app_id,
+                    known_app_secret=self.app_secret,
+                    api_version=api_version,
+                    cancel_event=self.cancel_event,
+                    status_callback=self.status_changed.emit,
+                )
+                self.creds_collected.emit(found)
+            self.status_changed.emit("토큰 확보 · 연결된 인스타 계정 조회 중…")
             res = resolve_meta_accounts_from_token(
                 token=found["access_token"],
-                app_id=self.app_id,
-                app_secret=self.app_secret,
-                api_version=self.ctx.config.instagram.graph_api_version,
+                app_id=found.get("app_id", ""),
+                app_secret=found.get("app_secret", ""),
+                api_version=api_version,
             )
             self.finished_ok.emit(res)
         except Exception as exc:
@@ -157,7 +180,8 @@ class AccountConnectDialog(QDialog):
         title = QLabel("간편 계정 연결 (다중 인스타 · 메타 계정)")
         title.setObjectName("PageTitle")
         desc = QLabel(
-            "토큰이나 JSON을 복사해 붙여넣거나, 브라우저 1-클릭 로그인만으로 연결된 모든 인스타그램 계정을 자동으로 불러옵니다."
+            "Chrome 자동 가져오기 버튼 하나로 App ID · App Secret · 토큰을 모두 채우거나, "
+            "토큰 · .env · JSON을 붙여넣기 / 파일로 불러와 연결된 모든 인스타그램 계정을 자동으로 불러옵니다."
         )
         desc.setObjectName("MutedText")
         desc.setWordWrap(True)
@@ -165,11 +189,11 @@ class AccountConnectDialog(QDialog):
         root.addWidget(desc)
 
         fg = theme_icon_color(ctx.config.ui.theme, "accent")
-        tabs = QTabWidget()
-        tabs.addTab(self._build_smart_paste_tab(), svg_icon("clipboard", fg, 18), "스마트 붙여넣기 (가장 쉬움)")
-        tabs.addTab(self._build_oauth_tab(), svg_icon("bolt", fg, 18), "1-클릭 메타 로그인")
-        tabs.addTab(self._build_explorer_tab(), svg_icon("browser", fg, 18), "브라우저 자동 감지")
-        root.addWidget(tabs)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_explorer_tab(), svg_icon("browser", fg, 18), "Chrome 자동 가져오기 (권장)")
+        self.tabs.addTab(self._build_smart_paste_tab(), svg_icon("clipboard", fg, 18), "붙여넣기 · 파일")
+        self.tabs.addTab(self._build_oauth_tab(), svg_icon("bolt", fg, 18), "1-클릭 메타 로그인")
+        root.addWidget(self.tabs)
 
         # 결과 목록 카드
         res_card = QFrame()
@@ -243,12 +267,19 @@ class AccountConnectDialog(QDialog):
         btn_clip.setIcon(svg_icon("clipboard", "#334155", 18))
         btn_clip.setIconSize(QSize(18, 18))
         btn_clip.clicked.connect(self._paste_from_clipboard)
+        btn_file = QPushButton("  파일 불러오기")
+        btn_file.setObjectName("SecondaryBtn")
+        btn_file.setIcon(svg_icon("plus", "#334155", 18))
+        btn_file.setIconSize(QSize(18, 18))
+        btn_file.setToolTip(".env / .json / .txt 파일에서 토큰 · App ID · App Secret · IG ID를 읽어 바로 조회합니다.")
+        btn_file.clicked.connect(self._load_from_file)
         btn_lookup = QPushButton("  연결된 인스타 계정 자동 조회")
         btn_lookup.setObjectName("PrimaryBtn")
         btn_lookup.setIcon(svg_icon("search", "#ffffff", 18))
         btn_lookup.setIconSize(QSize(18, 18))
         btn_lookup.clicked.connect(self._start_smart_lookup)
         row.addWidget(btn_clip)
+        row.addWidget(btn_file)
         row.addWidget(make_link_button("토큰 발급 열기", META_GRAPH_EXPLORER_URL, theme=theme))
         row.addWidget(make_link_button("토큰 검사", META_TOKEN_DEBUGGER_URL, theme=theme))
         row.addStretch()
@@ -314,9 +345,9 @@ class AccountConnectDialog(QDialog):
         lay = QVBoxLayout(w)
         lay.setSpacing(10)
         info = QLabel(
-            "Redirect URI 설정이 번거롭다면 이 방법을 사용하세요.\n"
-            "실제 사용 중인 Google Chrome(기존 Meta 로그인 유지)에서 Graph API Explorer를 엽니다.\n"
-            "토큰을 생성하면 페이지에서 자동 감지(CDP/AppleScript)하거나 복사(Cmd+C / Ctrl+C) 즉시 인식합니다."
+            "버튼 하나로 앱이 Google Chrome을 직접 조작해 Meta 앱 목록 → App ID, 앱 설정 → App Secret, "
+            "Graph API Explorer → 권한 추가 · 액세스 토큰 생성까지 진행하고 값을 자동으로 넣습니다.\n"
+            "로그인 · 비밀번호 재확인 · 권한 승인 팝업만 Chrome 창에서 직접 눌러 주세요 (앱 전용 Chrome 프로필이라 로그인은 최초 1회)."
         )
         info.setObjectName("MutedText")
         info.setWordWrap(True)
@@ -324,13 +355,17 @@ class AccountConnectDialog(QDialog):
 
         form = QFormLayout()
         self.cb_capture_browser = QComboBox()
-        self.cb_capture_browser.addItem("사용 중인 Google Chrome (권장 · 기존 로그인 유지)", True)
-        self.cb_capture_browser.addItem("Playwright 내장 브라우저 (별도 세션)", False)
+        self.cb_capture_browser.addItem("Google Chrome 자동 조작 (권장 · 토큰 + App ID + Secret)", CAPTURE_AUTO_CHROME)
+        self.cb_capture_browser.addItem("Playwright 내장 브라우저 자동 조작", CAPTURE_AUTO_BUILTIN)
+        self.cb_capture_browser.addItem("사용 중인 Google Chrome (기존 로그인 · 토큰 감지만)", CAPTURE_WATCH_REAL)
         form.addRow("실행 브라우저", self.cb_capture_browser)
+        self.ed_chrome_app_id = QLineEdit(self.ctx.secrets.get(META_APP_ID) or "")
+        self.ed_chrome_app_id.setPlaceholderText("비워 두면 자동으로 찾음 · Meta 앱이 여러 개일 때만 입력")
+        form.addRow("Meta App ID (선택)", self.ed_chrome_app_id)
         lay.addLayout(form)
 
         row = QHBoxLayout()
-        btn_capture = QPushButton("  Google Chrome 열고 토큰 자동 감지")
+        btn_capture = QPushButton("  Chrome 열고 토큰 · API 자동 가져오기")
         btn_capture.setObjectName("PrimaryBtn")
         btn_capture.setIcon(svg_icon("browser", "#ffffff", 18))
         btn_capture.setIconSize(QSize(18, 18))
@@ -352,6 +387,33 @@ class AccountConnectDialog(QDialog):
         text = QApplication.clipboard().text()
         if text:
             self.ed_blob.setPlainText(text)
+            if parse_meta_credentials_blob(text).get("access_token"):
+                self._start_smart_lookup()
+
+    def _load_from_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "토큰 · API 정보 파일 선택",
+            "",
+            "자격증명 파일 (*.env *.json *.txt);;모든 파일 (*)",
+        )
+        if not path:
+            return
+        self.load_credentials_file(Path(path))
+
+    def load_credentials_file(self, path: Path) -> None:
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read(262_144)  # 실수로 큰 파일을 골라도 앱이 멈추지 않게 앞부분만 읽는다
+        except OSError as exc:
+            QMessageBox.warning(self, "파일 열기 실패", str(exc))
+            return
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp949", errors="replace")
+        self.ed_blob.setPlainText(text)
+        self._start_smart_lookup()
 
     def _safe_open_console(self) -> None:
         try:
@@ -405,19 +467,29 @@ class AccountConnectDialog(QDialog):
 
     def _start_explorer_capture(self) -> None:
         self._capture_cancel.clear()
-        self._set_status("Explorer 토큰 생성 감지 중…", "info")
+        self._set_status("Chrome 준비 중…", "info")
+        app_id = self.ed_chrome_app_id.text().strip() or self.ed_oauth_app_id.text().strip()
         self.btn_cancel_op.setEnabled(True)
         self._worker = _ExplorerCaptureWorker(
             ctx=self.ctx,
-            app_id=self.ed_oauth_app_id.text().strip(),
-            app_secret=self.ed_oauth_secret.text().strip(),
-            use_real_chrome=bool(self.cb_capture_browser.currentData()),
+            app_id=app_id,
+            # 저장된 Secret은 저장된 App ID의 것이므로 다른 앱을 고르면 넘기지 않는다 (장기 토큰 변환 실패 방지)
+            app_secret=self.ed_oauth_secret.text().strip() if app_id == self.ed_oauth_app_id.text().strip() else "",
+            mode=str(self.cb_capture_browser.currentData()),
             cancel_event=self._capture_cancel,
         )
         self._worker.status_changed.connect(lambda s: self._set_status(s, "info"))
+        self._worker.creds_collected.connect(self._on_creds_collected)
         self._worker.finished_ok.connect(self._on_accounts_found)
         self._worker.failed.connect(self._on_error)
         self._worker.start()
+
+    def _on_creds_collected(self, creds: dict[str, Any]) -> None:
+        if creds.get("app_id"):
+            self.ed_oauth_app_id.setText(str(creds["app_id"]))
+            self.ed_chrome_app_id.setText(str(creds["app_id"]))
+        if creds.get("app_secret"):
+            self.ed_oauth_secret.setText(str(creds["app_secret"]))
 
     def _cancel_flow(self) -> None:
         self._flow.cancel()

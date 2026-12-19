@@ -82,7 +82,7 @@ def run_self_check() -> int:
     from olligi.core.updater import is_newer_version
     from olligi.ui.icons import svg_pixmap  # noqa: F401
 
-    assert is_newer_version("1.5.0", APP_VERSION)
+    assert is_newer_version("99.0.0", APP_VERSION)
     assert not is_newer_version(APP_VERSION, APP_VERSION)
 
     print(f"SELF_CHECK_OK {APP_NAME} v{APP_VERSION}")
