@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PIL import Image, ImageDraw
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -24,6 +24,7 @@ from olligi.core.config import TemplateConfig, get_work_dir
 from olligi.core.models import ComposeMode
 from olligi.imaging.composer import render_post_images
 from olligi.providers.ai_orchestrator import create_builtin_minimal_frame
+from olligi.ui.icons import svg_icon
 
 
 class TemplateStudioView(QWidget):
@@ -38,7 +39,7 @@ class TemplateStudioView(QWidget):
         root.setSpacing(12)
 
         lbl = QLabel("템플릿 스튜디오 (Mode 1 / 2 / 3 미리보기)")
-        lbl.setStyleSheet("font-size:20px;font-weight:700;")
+        lbl.setObjectName("PageTitle")
         root.addWidget(lbl)
 
         body = QHBoxLayout()
@@ -58,14 +59,20 @@ class TemplateStudioView(QWidget):
         self.chk_text = QCheckBox("텍스트 오버레이 표시")
         self.chk_text.setChecked(ctx.config.template.enable_text_overlay)
 
-        btn_pick_photo = QPushButton("샘플 사진 선택…")
+        btn_pick_photo = QPushButton("  샘플 사진 선택…")
         btn_pick_photo.setObjectName("SecondaryBtn")
+        btn_pick_photo.setIcon(svg_icon("photo", "#4f46e5", 18))
+        btn_pick_photo.setIconSize(QSize(18, 18))
         btn_pick_photo.clicked.connect(self._pick_photo)
-        btn_pick_tpl = QPushButton("템플릿 PNG 선택…")
+        btn_pick_tpl = QPushButton("  템플릿 PNG 선택…")
         btn_pick_tpl.setObjectName("SecondaryBtn")
+        btn_pick_tpl.setIcon(svg_icon("studio", "#4f46e5", 18))
+        btn_pick_tpl.setIconSize(QSize(18, 18))
         btn_pick_tpl.clicked.connect(self._pick_template)
-        btn_preview = QPushButton("합성 미리보기 생성")
+        btn_preview = QPushButton("  합성 미리보기 생성")
         btn_preview.setObjectName("PrimaryBtn")
+        btn_preview.setIcon(svg_icon("sparkles", "#ffffff", 18))
+        btn_preview.setIconSize(QSize(18, 18))
         btn_preview.clicked.connect(self.render_preview)
 
         controls.addWidget(QLabel("합성 모드"))

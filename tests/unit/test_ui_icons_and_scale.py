@@ -1,0 +1,60 @@
+"""커스텀 SVG 벡터 아이콘 렌더링, 이모지 0건, 대형 글자/버튼 스케일 검증 테스트."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+from olligi.ui.icons import ICON_SVGS, make_brand_icon, make_brand_pixmap, svg_icon, svg_pixmap
+from olligi.ui.styles import get_stylesheet
+
+_EMOJI_RE = re.compile(
+    r"[^\x00-\x7F\uAC00-\uD7A3\u3130-\u318F\u1100-\u11FF\s·•…✓→←↑↓▲▼●○─│┌┐└┘"
+    r"\-—–‘’“”.,:;!?()\[\]{}/\\+=*#@%&^~`\"'|<>]"
+)
+
+
+def test_all_custom_svg_icons_render():
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    assert len(ICON_SVGS) >= 26
+    for name in ICON_SVGS:
+        pix = svg_pixmap(name, color="#4f46e5", size=24)
+        assert not pix.isNull(), f"{name} pixmap failed"
+        assert pix.width() == 48 and pix.height() == 48
+        ic = svg_icon(name, color="#ffffff", size=20)
+        assert not ic.isNull(), f"{name} icon failed"
+
+    bp = make_brand_pixmap(48)
+    assert not bp.isNull()
+    bi = make_brand_icon(64)
+    assert not bi.isNull()
+
+
+def test_zero_default_emojis_in_ui():
+    ui_dir = Path(__file__).resolve().parents[2] / "olligi" / "ui"
+    leftovers: list[str] = []
+    for path in sorted(ui_dir.rglob("*.py")):
+        if path.name == "icons.py":
+            continue
+        for ln, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            found = _EMOJI_RE.findall(line)
+            if found:
+                leftovers.append(f"{path.relative_to(ui_dir)}:{ln} [{''.join(found)}]")
+    assert leftovers == [], f"이모지가 남아 있습니다: {leftovers}"
+
+
+def test_enlarged_typography_and_buttons():
+    for theme in ("light", "dark"):
+        css = get_stylesheet(theme)
+        assert "font-size: 15px;" in css
+        assert "font-size: 26px;" in css
+        assert "font-size: 32px;" in css
+        assert "min-height: 44px;" in css
+        assert "min-height: 46px;" in css
+        assert "min-width: 264px;" in css

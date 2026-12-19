@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QSize, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -33,6 +33,7 @@ from olligi.providers.meta_oauth import (
     resolve_meta_accounts_from_token,
 )
 from olligi.storage.secrets import META_APP_ID, META_APP_SECRET
+from olligi.ui.icons import svg_icon, theme_icon_color
 
 
 class _OAuthWorker(QThread):
@@ -121,13 +122,13 @@ class AccountConnectDialog(QDialog):
         self.added_profiles: list[AccountProfile] = []
 
         self.setWindowTitle("간편 인스타그램 · 메타 계정 연결")
-        self.resize(690, 590)
+        self.resize(760, 660)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(24, 22, 24, 22)
+        root.setSpacing(14)
 
-        title = QLabel("⚡ 간편 계정 연결 (다중 인스타 · 메타 계정)")
+        title = QLabel("간편 계정 연결 (다중 인스타 · 메타 계정)")
         title.setObjectName("PageTitle")
         desc = QLabel(
             "토큰이나 JSON을 복사해 붙여넣거나, 브라우저 1-클릭 로그인만으로 연결된 모든 인스타그램 계정을 자동으로 불러옵니다."
@@ -137,10 +138,11 @@ class AccountConnectDialog(QDialog):
         root.addWidget(title)
         root.addWidget(desc)
 
+        fg = theme_icon_color(ctx.config.ui.theme, "accent")
         tabs = QTabWidget()
-        tabs.addTab(self._build_smart_paste_tab(), "📋 스마트 붙여넣기 (가장 쉬움)")
-        tabs.addTab(self._build_oauth_tab(), "⚡ 1-클릭 메타 로그인")
-        tabs.addTab(self._build_explorer_tab(), "🤖 브라우저 자동 감지")
+        tabs.addTab(self._build_smart_paste_tab(), svg_icon("clipboard", fg, 18), "스마트 붙여넣기 (가장 쉬움)")
+        tabs.addTab(self._build_oauth_tab(), svg_icon("bolt", fg, 18), "1-클릭 메타 로그인")
+        tabs.addTab(self._build_explorer_tab(), svg_icon("browser", fg, 18), "브라우저 자동 감지")
         root.addWidget(tabs)
 
         # 결과 목록 카드
@@ -172,8 +174,10 @@ class AccountConnectDialog(QDialog):
         btn_close = QPushButton("닫기")
         btn_close.setObjectName("SecondaryBtn")
         btn_close.clicked.connect(self.reject)
-        self.btn_apply = QPushButton("✓ 선택한 계정 추가하기")
+        self.btn_apply = QPushButton("  선택한 계정 추가하기")
         self.btn_apply.setObjectName("PrimaryBtn")
+        self.btn_apply.setIcon(svg_icon("check", "#ffffff", 18))
+        self.btn_apply.setIconSize(QSize(18, 18))
         self.btn_apply.setEnabled(False)
         self.btn_apply.clicked.connect(self._on_apply_clicked)
         btn_row.addWidget(self.btn_cancel_op)
@@ -203,11 +207,15 @@ class AccountConnectDialog(QDialog):
         lay.addWidget(self.ed_blob)
 
         row = QHBoxLayout()
-        btn_clip = QPushButton("📋 클립보드 붙여넣기")
+        btn_clip = QPushButton("  클립보드 붙여넣기")
         btn_clip.setObjectName("SecondaryBtn")
+        btn_clip.setIcon(svg_icon("clipboard", "#334155", 18))
+        btn_clip.setIconSize(QSize(18, 18))
         btn_clip.clicked.connect(self._paste_from_clipboard)
-        btn_lookup = QPushButton("🔍 연결된 인스타 계정 자동 조회")
+        btn_lookup = QPushButton("  연결된 인스타 계정 자동 조회")
         btn_lookup.setObjectName("PrimaryBtn")
+        btn_lookup.setIcon(svg_icon("search", "#ffffff", 18))
+        btn_lookup.setIconSize(QSize(18, 18))
         btn_lookup.clicked.connect(self._start_smart_lookup)
         row.addWidget(btn_clip)
         row.addStretch()
@@ -253,8 +261,10 @@ class AccountConnectDialog(QDialog):
         btn_open_apps = QPushButton("Meta 앱 설정 열기")
         btn_open_apps.setObjectName("SecondaryBtn")
         btn_open_apps.clicked.connect(lambda: self._safe_open_console())
-        btn_login = QPushButton("⚡ 브라우저로 1-클릭 메타 로그인")
+        btn_login = QPushButton("  브라우저로 1-클릭 메타 로그인")
         btn_login.setObjectName("PrimaryBtn")
+        btn_login.setIcon(svg_icon("bolt", "#ffffff", 18))
+        btn_login.setIconSize(QSize(18, 18))
         btn_login.clicked.connect(self._start_oauth_login)
         row.addWidget(btn_open_apps)
         row.addStretch()
@@ -276,8 +286,10 @@ class AccountConnectDialog(QDialog):
         lay.addWidget(info)
 
         row = QHBoxLayout()
-        btn_capture = QPushButton("🤖 Graph Explorer 열고 토큰 자동 감지")
+        btn_capture = QPushButton("  Graph Explorer 열고 토큰 자동 감지")
         btn_capture.setObjectName("PrimaryBtn")
+        btn_capture.setIcon(svg_icon("browser", "#ffffff", 18))
+        btn_capture.setIconSize(QSize(18, 18))
         btn_capture.clicked.connect(self._start_explorer_capture)
         row.addStretch()
         row.addWidget(btn_capture)

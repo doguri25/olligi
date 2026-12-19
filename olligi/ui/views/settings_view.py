@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QThread, QTime, Signal
+from PySide6.QtCore import QSize, QThread, QTime, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -38,6 +39,7 @@ from olligi.storage.secrets import (
     S3_ACCESS_KEY_ID,
     S3_SECRET_ACCESS_KEY,
 )
+from olligi.ui.icons import svg_icon, theme_icon_color
 
 DAYS_KO = [
     ("MON", "월"),
@@ -82,10 +84,12 @@ class SettingsView(QWidget):
         lbl.setObjectName("PageTitle")
         top.addWidget(lbl)
         top.addStretch()
-        btn_save = QPushButton("설정 저장")
-        btn_save.setObjectName("PrimaryBtn")
-        btn_save.clicked.connect(self._save)
-        top.addWidget(btn_save)
+        self.btn_save = QPushButton("  설정 저장")
+        self.btn_save.setObjectName("PrimaryBtn")
+        self.btn_save.setIcon(svg_icon("check", "#ffffff", 18))
+        self.btn_save.setIconSize(QSize(18, 18))
+        self.btn_save.clicked.connect(self._save)
+        top.addWidget(self.btn_save)
         root.addLayout(top)
 
         tabs = QTabWidget()
@@ -107,8 +111,10 @@ class SettingsView(QWidget):
         top = QHBoxLayout()
         info = QLabel("여러 인스타그램 · 메타 계정을 등록하고 활성 계정을 자유롭게 전환할 수 있습니다.")
         info.setObjectName("MutedText")
-        btn_add = QPushButton("⚡ + 간편 계정 추가")
-        btn_add.setObjectName("PrimaryBtn")
+        self.btn_add_acc = QPushButton("  간편 계정 추가")
+        self.btn_add_acc.setObjectName("PrimaryBtn")
+        self.btn_add_acc.setIcon(svg_icon("user_plus", "#ffffff", 18))
+        self.btn_add_acc.setIconSize(QSize(18, 18))
 
         def _open_connect() -> None:
             dlg = AccountConnectDialog(self.ctx, parent=self)
@@ -116,14 +122,15 @@ class SettingsView(QWidget):
                 self.refresh_accounts()
                 self.settings_saved.emit()
 
-        btn_add.clicked.connect(_open_connect)
+        self.btn_add_acc.clicked.connect(_open_connect)
         top.addWidget(info)
         top.addStretch()
-        top.addWidget(btn_add)
+        top.addWidget(self.btn_add_acc)
         lay.addLayout(top)
 
         self.acc_table = QTableWidget(0, 6)
         self.acc_table.setAlternatingRowColors(True)
+        self.acc_table.verticalHeader().setDefaultSectionSize(42)
         self.acc_table.setHorizontalHeaderLabels(["@계정명", "IG User ID", "연결 페이지", "전용 드라이브 폴더", "토큰", "상태"])
         self.acc_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.acc_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -253,11 +260,15 @@ class SettingsView(QWidget):
         add_row = QHBoxLayout()
         self.time_picker = QTimeEdit(QTime(12, 0))
         self.time_picker.setDisplayFormat("HH:mm")
-        btn_add_time = QPushButton("+ 시간 추가")
+        btn_add_time = QPushButton("  시간 추가")
         btn_add_time.setObjectName("PrimaryBtn")
+        btn_add_time.setIcon(svg_icon("plus", "#ffffff", 18))
+        btn_add_time.setIconSize(QSize(18, 18))
         btn_add_time.clicked.connect(self._add_selected_time)
-        btn_del_time = QPushButton("선택 시간 삭제")
+        btn_del_time = QPushButton("  선택 시간 삭제")
         btn_del_time.setObjectName("DangerBtn")
+        btn_del_time.setIcon(svg_icon("trash", "#b91c1c", 17))
+        btn_del_time.setIconSize(QSize(17, 17))
         btn_del_time.clicked.connect(self._remove_selected_time)
         add_row.addWidget(QLabel("업로드 시각"))
         add_row.addWidget(self.time_picker)
@@ -338,8 +349,15 @@ class SettingsView(QWidget):
     def _refresh_time_list(self) -> None:
         self._schedule_times = sorted(set(self._schedule_times))
         self.time_list.clear()
+        self.time_list.setIconSize(QSize(18, 18))
+        col = theme_icon_color(self.ctx.config.ui.theme, "accent")
         for t in self._schedule_times:
-            self.time_list.addItem(f"⏰  매일 {t}")
+            self.time_list.addItem(QListWidgetItem(svg_icon("clock", col, 18), f"매일 {t}"))
+
+    def refresh_icons(self, theme: str = "light") -> None:
+        self._refresh_time_list()
+        if hasattr(self, "btn_install_builtin"):
+            self.btn_install_builtin.setIcon(svg_icon("browser", theme_icon_color(theme, "accent"), 18))
 
     def add_time_slot(self, hhmm: str) -> None:
         if hhmm and hhmm not in self._schedule_times:
@@ -465,11 +483,15 @@ class SettingsView(QWidget):
 
         br_row = QHBoxLayout()
         self.lbl_builtin_status = QLabel()
-        self.btn_install_builtin = QPushButton("내장 Chromium 설치/확인")
+        self.btn_install_builtin = QPushButton("  내장 Chromium 설치/확인")
         self.btn_install_builtin.setObjectName("SecondaryBtn")
+        self.btn_install_builtin.setIcon(svg_icon("browser", "#4f46e5", 18))
+        self.btn_install_builtin.setIconSize(QSize(18, 18))
         self.btn_install_builtin.clicked.connect(self._install_builtin)
-        btn_open_login = QPushButton("브라우저 열어 로그인")
+        btn_open_login = QPushButton("  브라우저 열어 로그인")
         btn_open_login.setObjectName("ChipBtn")
+        btn_open_login.setIcon(svg_icon("key", "#334155", 17))
+        btn_open_login.setIconSize(QSize(17, 17))
         btn_open_login.clicked.connect(self._open_browser_login)
         br_row.addWidget(self.lbl_builtin_status)
         br_row.addStretch()

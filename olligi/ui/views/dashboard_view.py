@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -20,6 +20,7 @@ from olligi.storage.secrets import (
     GOOGLE_OAUTH_TOKEN_JSON,
     META_LONG_LIVED_TOKEN,
 )
+from olligi.ui.icons import svg_icon, theme_icon_color
 from olligi.ui.styles import apply_elevation
 
 
@@ -48,7 +49,7 @@ def _make_card(title: str, value: str = "-", accent: str = "#6366f1") -> tuple[Q
 def _status_row(title: str) -> tuple[QHBoxLayout, QLabel, QLabel]:
     row = QHBoxLayout()
     lbl_name = QLabel(title)
-    lbl_name.setStyleSheet("font-weight:700;min-width:155px;")
+    lbl_name.setStyleSheet("font-weight:700;min-width:175px;font-size:15px;")
     lbl_detail = QLabel("")
     lbl_detail.setObjectName("MutedText")
     lbl_detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -112,19 +113,24 @@ class DashboardView(QWidget):
 
         h_lay.addSpacing(8)
         cta_row = QHBoxLayout()
-        btn_compose = QPushButton("✍ 직접 작성 · 예약")
-        btn_compose.setObjectName("HeroBtn")
-        btn_compose.clicked.connect(self.open_compose_clicked.emit)
-        btn_run = QPushButton("🚀 지금 1건 업로드")
-        btn_run.setObjectName("HeroGhostBtn")
-        btn_run.clicked.connect(self.run_now_clicked.emit)
-        btn_dry = QPushButton("드라이런 테스트")
-        btn_dry.setObjectName("HeroGhostBtn")
-        btn_dry.clicked.connect(self.dry_run_clicked.emit)
-        btn_wizard = QPushButton("초기 설정 마법사")
-        btn_wizard.setObjectName("HeroGhostBtn")
-        btn_wizard.clicked.connect(self.open_wizard_clicked.emit)
-        for b in (btn_compose, btn_run, btn_dry, btn_wizard):
+        cta_row.setSpacing(10)
+        self.btn_compose = QPushButton("  직접 작성 · 예약")
+        self.btn_compose.setObjectName("HeroBtn")
+        self.btn_compose.setIconSize(QSize(19, 19))
+        self.btn_compose.clicked.connect(self.open_compose_clicked.emit)
+        self.btn_run = QPushButton("  지금 1건 업로드")
+        self.btn_run.setObjectName("HeroGhostBtn")
+        self.btn_run.setIconSize(QSize(19, 19))
+        self.btn_run.clicked.connect(self.run_now_clicked.emit)
+        self.btn_dry = QPushButton("  드라이런 테스트")
+        self.btn_dry.setObjectName("HeroGhostBtn")
+        self.btn_dry.setIconSize(QSize(19, 19))
+        self.btn_dry.clicked.connect(self.dry_run_clicked.emit)
+        self.btn_wizard = QPushButton("  초기 설정 마법사")
+        self.btn_wizard.setObjectName("HeroGhostBtn")
+        self.btn_wizard.setIconSize(QSize(19, 19))
+        self.btn_wizard.clicked.connect(self.open_wizard_clicked.emit)
+        for b in (self.btn_compose, self.btn_run, self.btn_dry, self.btn_wizard):
             cta_row.addWidget(b)
         cta_row.addStretch()
         h_lay.addLayout(cta_row)
@@ -154,12 +160,13 @@ class DashboardView(QWidget):
         s_head = QHBoxLayout()
         s_title = QLabel("시스템 · 서비스 연동 상태")
         s_title.setObjectName("SectionTitle")
-        btn_tok = QPushButton("Meta 토큰 갱신 열기")
-        btn_tok.setObjectName("SecondaryBtn")
-        btn_tok.clicked.connect(self.refresh_token_clicked.emit)
+        self.btn_tok = QPushButton("  계정 추가 · 토큰 갱신")
+        self.btn_tok.setObjectName("SecondaryBtn")
+        self.btn_tok.setIconSize(QSize(18, 18))
+        self.btn_tok.clicked.connect(self.refresh_token_clicked.emit)
         s_head.addWidget(s_title)
         s_head.addStretch()
-        s_head.addWidget(btn_tok)
+        s_head.addWidget(self.btn_tok)
         s_lay.addLayout(s_head)
 
         r1, self.lbl_drive, self.bdg_drive = _status_row("Google Drive")
@@ -176,7 +183,15 @@ class DashboardView(QWidget):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.refresh)
         self._timer.start(10_000)
+        self.refresh_icons(ctx.config.ui.theme)
         self.refresh()
+
+    def refresh_icons(self, theme: str = "light") -> None:
+        self.btn_compose.setIcon(svg_icon("compose", "#4338ca", 19))
+        self.btn_run.setIcon(svg_icon("send", "#ffffff", 19))
+        self.btn_dry.setIcon(svg_icon("search", "#ffffff", 19))
+        self.btn_wizard.setIcon(svg_icon("wand", "#ffffff", 19))
+        self.btn_tok.setIcon(svg_icon("key", theme_icon_color(theme, "accent"), 18))
 
     def refresh(self) -> None:
         cfg = self.ctx.config

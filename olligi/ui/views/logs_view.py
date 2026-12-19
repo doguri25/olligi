@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import QSize
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from olligi.app_context import AppContext
 from olligi.storage.secrets import redact_text
+from olligi.ui.icons import svg_icon
 
 
 class LogsView(QWidget):
@@ -31,18 +33,22 @@ class LogsView(QWidget):
 
         top = QHBoxLayout()
         lbl = QLabel("실행 로그")
-        lbl.setStyleSheet("font-size:20px;font-weight:700;")
+        lbl.setObjectName("PageTitle")
         top.addWidget(lbl)
         top.addStretch()
 
         self.level_combo = QComboBox()
         self.level_combo.addItems(["ALL", "INFO", "WARN", "ERROR"])
         self.level_combo.currentTextChanged.connect(self.refresh)
-        btn_refresh = QPushButton("새로고침")
+        btn_refresh = QPushButton("  새로고침")
         btn_refresh.setObjectName("SecondaryBtn")
+        btn_refresh.setIcon(svg_icon("refresh", "#4f46e5", 18))
+        btn_refresh.setIconSize(QSize(18, 18))
         btn_refresh.clicked.connect(self.refresh)
-        btn_export = QPushButton("로그 내보내기 (마스킹)")
+        btn_export = QPushButton("  로그 내보내기 (마스킹)")
         btn_export.setObjectName("SecondaryBtn")
+        btn_export.setIcon(svg_icon("download", "#334155", 18))
+        btn_export.setIconSize(QSize(18, 18))
         btn_export.clicked.connect(self._export_logs)
         top.addWidget(self.level_combo)
         top.addWidget(btn_refresh)
@@ -50,6 +56,8 @@ class LogsView(QWidget):
         root.addLayout(top)
 
         self.table = QTableWidget(0, 5)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setDefaultSectionSize(40)
         self.table.setHorizontalHeaderLabels(["시각", "레벨", "단계", "실행기", "메시지"])
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)

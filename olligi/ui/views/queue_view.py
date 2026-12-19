@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from olligi.app_context import AppContext
 from olligi.core.caption_rules import extract_hashtags
+from olligi.ui.icons import svg_icon
 
 
 class QueueView(QWidget):
@@ -35,17 +36,21 @@ class QueueView(QWidget):
 
         top = QHBoxLayout()
         lbl = QLabel("대기열 및 미리보기")
-        lbl.setStyleSheet("font-size:20px;font-weight:700;")
+        lbl.setObjectName("PageTitle")
         top.addWidget(lbl)
         top.addStretch()
-        btn_scan = QPushButton("드라이브 새로고침")
+        btn_scan = QPushButton("  드라이브 새로고침")
         btn_scan.setObjectName("SecondaryBtn")
+        btn_scan.setIcon(svg_icon("refresh", "#4f46e5", 18))
+        btn_scan.setIconSize(QSize(18, 18))
         btn_scan.clicked.connect(self.scan_requested.emit)
         top.addWidget(btn_scan)
         root.addLayout(top)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.table = QTableWidget(0, 6)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setDefaultSectionSize(40)
         self.table.setHorizontalHeaderLabels(["폴더명", "상태", "유형", "캡션 출처", "템플릿 출처", "오류/비고"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -65,11 +70,15 @@ class QueueView(QWidget):
         self.lbl_counter.setStyleSheet("color:#64748b;font-size:12px;")
 
         btns = QHBoxLayout()
-        btn_dry = QPushButton("드라이런 미리보기")
+        btn_dry = QPushButton("  드라이런 미리보기")
         btn_dry.setObjectName("SecondaryBtn")
+        btn_dry.setIcon(svg_icon("search", "#334155", 18))
+        btn_dry.setIconSize(QSize(18, 18))
         btn_dry.clicked.connect(lambda: self._emit_action(dry_run=True))
-        btn_pub = QPushButton("선택 폴더 지금 업로드")
+        btn_pub = QPushButton("  선택 폴더 지금 업로드")
         btn_pub.setObjectName("PrimaryBtn")
+        btn_pub.setIcon(svg_icon("send", "#ffffff", 18))
+        btn_pub.setIconSize(QSize(18, 18))
         btn_pub.clicked.connect(lambda: self._emit_action(dry_run=False))
         btns.addWidget(btn_dry)
         btns.addWidget(btn_pub)

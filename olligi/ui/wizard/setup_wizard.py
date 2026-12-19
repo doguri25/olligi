@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import QSize
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -25,6 +26,7 @@ from olligi.storage.secrets import (
     META_IG_USER_ID,
     META_LONG_LIVED_TOKEN,
 )
+from olligi.ui.icons import svg_icon
 
 
 class SetupWizard(QWizard):
@@ -32,7 +34,7 @@ class SetupWizard(QWizard):
         super().__init__(parent)
         self.ctx = ctx
         self.setWindowTitle("올리기도우미 초기 설정 마법사")
-        self.resize(650, 460)
+        self.resize(720, 520)
         self.addPage(self._browser_page())
         self.addPage(self._meta_page())
         self.addPage(self._drive_gas_page())
@@ -80,8 +82,10 @@ class SetupWizard(QWizard):
         page.setTitle("2단계: Meta Developers & Instagram 계정 간편 연결")
         lay = QVBoxLayout(page)
 
-        btn_easy = QPushButton("⚡ 간편 계정 연결 마법사 열기 (1-클릭 로그인 / 토큰 붙여넣기)")
+        btn_easy = QPushButton("  간편 계정 연결 마법사 열기 (1-클릭 로그인 / 토큰 붙여넣기)")
         btn_easy.setObjectName("PrimaryBtn")
+        btn_easy.setIcon(svg_icon("bolt", "#ffffff", 18))
+        btn_easy.setIconSize(QSize(18, 18))
 
         def _open_easy() -> None:
             dlg = AccountConnectDialog(self.ctx, parent=self)

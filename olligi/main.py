@@ -77,7 +77,9 @@ def run_self_check() -> int:
             out = render_post_images([sample], tpl, td / mode.value, "테스트 제목", TemplateConfig(compose_mode=mode))
             assert len(out) == 1 and out[0].rendered_path.exists()
 
+    import PySide6.QtSvg  # noqa: F401
     import PySide6.QtWidgets  # noqa: F401
+    from olligi.ui.icons import svg_pixmap  # noqa: F401
 
     print(f"SELF_CHECK_OK {APP_NAME} v{APP_VERSION}")
     return 0

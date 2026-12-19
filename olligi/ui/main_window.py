@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QSize, Qt, QThread, Signal
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from olligi.app_context import AppContext
 from olligi.core.models import CaptionRequest
 from olligi.providers.base import UserActionRequiredError
+from olligi.ui.icons import make_brand_pixmap, svg_icon, theme_icon_color
 from olligi.ui.styles import get_stylesheet
 from olligi.ui.tray import OlligiTray, make_app_icon
 from olligi.ui.views.compose_view import ComposeView
@@ -93,7 +94,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.setWindowIcon(make_app_icon(128))
-        self.resize(1220, 780)
+        self.resize(1320, 840)
 
         central = QWidget()
         layout = QHBoxLayout(central)
@@ -104,15 +105,16 @@ class MainWindow(QMainWindow):
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
         sb_lay = QVBoxLayout(sidebar)
-        sb_lay.setContentsMargins(16, 20, 16, 16)
-        sb_lay.setSpacing(6)
+        sb_lay.setContentsMargins(18, 22, 18, 18)
+        sb_lay.setSpacing(8)
 
         brand_row = QHBoxLayout()
-        badge = QLabel("올")
-        badge.setObjectName("BrandBadge")
-        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand_row.setSpacing(12)
+        badge = QLabel()
+        badge.setFixedSize(46, 46)
+        badge.setPixmap(make_brand_pixmap(46))
         b_text = QVBoxLayout()
-        b_text.setSpacing(1)
+        b_text.setSpacing(2)
         brand = QLabel(APP_NAME)
         brand.setObjectName("BrandTitle")
         sub = QLabel(f"Studio · v{APP_VERSION}")
@@ -126,18 +128,19 @@ class MainWindow(QMainWindow):
         sb_lay.addSpacing(10)
 
         acc_row = QHBoxLayout()
-        acc_row.setSpacing(6)
+        acc_row.setSpacing(8)
         self.account_combo = QComboBox()
         self.account_combo.currentIndexChanged.connect(self._on_account_combo_changed)
-        btn_add_acc = QPushButton("+")
-        btn_add_acc.setObjectName("ChipBtn")
-        btn_add_acc.setFixedWidth(34)
-        btn_add_acc.setToolTip("간편 계정 추가 (1-클릭 로그인 / 토큰 붙여넣기)")
-        btn_add_acc.clicked.connect(self._open_account_connect)
+        self.btn_add_acc = QPushButton()
+        self.btn_add_acc.setObjectName("ChipBtn")
+        self.btn_add_acc.setFixedSize(42, 42)
+        self.btn_add_acc.setIconSize(QSize(20, 20))
+        self.btn_add_acc.setToolTip("간편 계정 추가 (1-클릭 로그인 / 토큰 붙여넣기)")
+        self.btn_add_acc.clicked.connect(self._open_account_connect)
         acc_row.addWidget(self.account_combo, 1)
-        acc_row.addWidget(btn_add_acc)
+        acc_row.addWidget(self.btn_add_acc)
         sb_lay.addLayout(acc_row)
-        sb_lay.addSpacing(10)
+        sb_lay.addSpacing(12)
         self._sync_account_combo()
 
         self.stack = QStackedWidget()
@@ -160,22 +163,25 @@ class MainWindow(QMainWindow):
 
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
+        self._nav_meta: list[tuple[QPushButton, str, int]] = []
         nav_items = [
-            ("🏠  대시보드", 0),
-            ("✍  직접 작성 · 예약", 1),
-            ("📁  드라이브 대기열", 2),
-            ("🎨  템플릿 스튜디오", 3),
-            ("📋  실행 로그", 4),
-            ("⚙  설정", 5),
+            ("대시보드", "dashboard", 0),
+            ("직접 작성 · 예약", "compose", 1),
+            ("드라이브 대기열", "drive_queue", 2),
+            ("템플릿 스튜디오", "studio", 3),
+            ("실행 로그", "logs", 4),
+            ("설정", "settings", 5),
         ]
-        for label, idx in nav_items:
-            btn = QPushButton(label)
+        for label, icon_name, idx in nav_items:
+            btn = QPushButton(f"  {label}")
             btn.setObjectName("NavBtn")
             btn.setCheckable(True)
+            btn.setIconSize(QSize(21, 21))
             if idx == 0:
                 btn.setChecked(True)
             btn.clicked.connect(lambda checked=False, i=idx: self._switch_page(i))
             self._nav_group.addButton(btn, idx)
+            self._nav_meta.append((btn, icon_name, idx))
             sb_lay.addWidget(btn)
 
         sb_lay.addStretch()
@@ -186,8 +192,9 @@ class MainWindow(QMainWindow):
         self.lbl_sched_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sb_lay.addWidget(self.lbl_sched_pill)
 
-        self.btn_theme = QPushButton("🌙 다크 모드" if ctx.config.ui.theme == "light" else "☀ 라이트 모드")
+        self.btn_theme = QPushButton("  다크 모드" if ctx.config.ui.theme == "light" else "  라이트 모드")
         self.btn_theme.setObjectName("SecondaryBtn")
+        self.btn_theme.setIconSize(QSize(19, 19))
         self.btn_theme.clicked.connect(self._toggle_theme)
         sb_lay.addWidget(self.btn_theme)
 
@@ -230,6 +237,7 @@ class MainWindow(QMainWindow):
 
     def _switch_page(self, idx: int) -> None:
         self.stack.setCurrentIndex(idx)
+        self._refresh_nav_icons(self.ctx.config.ui.theme)
         self._refresh_all()
 
     def _toggle_theme(self) -> None:
@@ -238,11 +246,30 @@ class MainWindow(QMainWindow):
         self.ctx.save_config()
         self._apply_theme(next_theme)
 
+    def _refresh_nav_icons(self, theme: str) -> None:
+        current = self.stack.currentIndex()
+        for btn, icon_name, idx in self._nav_meta:
+            role = "active" if idx == current else "default"
+            btn.setIcon(svg_icon(icon_name, theme_icon_color(theme, role), size=21))
+        self.btn_add_acc.setIcon(svg_icon("user_plus", theme_icon_color(theme, "accent"), size=20))
+        if theme == "light":
+            self.btn_theme.setIcon(svg_icon("moon", theme_icon_color(theme, "default"), size=19))
+            self.btn_theme.setText("  다크 모드")
+        else:
+            self.btn_theme.setIcon(svg_icon("sun", "#fbbf24", size=19))
+            self.btn_theme.setText("  라이트 모드")
+
     def _apply_theme(self, theme: str) -> None:
         app = QApplication.instance()
         if app:
             app.setStyleSheet(get_stylesheet(theme))
-        self.btn_theme.setText("🌙 다크 모드" if theme == "light" else "☀ 라이트 모드")
+        self._refresh_nav_icons(theme)
+        if hasattr(self.compose_view, "refresh_icons"):
+            self.compose_view.refresh_icons(theme)
+        if hasattr(self.dashboard_view, "refresh_icons"):
+            self.dashboard_view.refresh_icons(theme)
+        if hasattr(self.settings_view, "refresh_icons"):
+            self.settings_view.refresh_icons(theme)
 
     def _sync_account_combo(self) -> None:
         self.account_combo.blockSignals(True)

@@ -18,6 +18,7 @@ datas += collect_data_files("playwright")
 datas += collect_data_files("tzdata")
 
 hiddenimports = [
+    "PySide6.QtSvg",
     "keyring.backends.macOS",
     "keyring.backends.Windows",
     "keyring.backends.SecretService",
@@ -100,8 +101,8 @@ if system == "Darwin":
         info_plist={
             "CFBundleName": "올리기도우미",
             "CFBundleDisplayName": "올리기도우미",
-            "CFBundleShortVersionString": "1.2.0",
-            "CFBundleVersion": "1.2.0",
+            "CFBundleShortVersionString": "1.3.0",
+            "CFBundleVersion": "1.3.0",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "12.0",
         },

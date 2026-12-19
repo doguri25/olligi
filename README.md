@@ -33,7 +33,12 @@ Google Drive 폴더에 사진과 텍스트를 올려두면 매일 **12:00 / 18:0
 7. **크로스 플랫폼 설치 패키지**
    - macOS Apple Silicon (`arm64`): `Olligi-macos-arm64.dmg`
    - Windows (`x64`): `Olligi-Setup-win-x64.exe`
-   - Debian Linux (`amd64`): `olligi_1.2.0_amd64.deb`
+   - Debian Linux (`amd64`): `olligi_1.3.0_amd64.deb`
+
+## v1.3.0 주요 업데이트
+
+- **자체 제작 커스텀 벡터(SVG) 아이콘 32종**: 앱 내 기본 이모지를 전부 제거하고 24×24 통일 그리드·HiDPI 2배 렌더링의 커스텀 벡터 아이콘(`olligi/ui/icons.py`)과 브랜드 로고로 전면 교체(라이트/다크 테마 자동 색상 연동).
+- **글자 · 버튼 크기 전면 확대**: 본문 `15px`, 페이지 제목 `26px`, 히어로 제목 `28px`, KPI 숫자 `32px`, 주요 버튼 최소 높이 `44px`, 네비게이션 버튼 `46px`, 입력창 `40px`, 사이드바 `264px`, 테이블 행 높이 `40~42px`.
 
 ## v1.2.0 주요 업데이트
 

@@ -45,6 +45,7 @@ from olligi.core.pipeline import copy_media_to_direct_store
 from olligi.imaging.composer import render_post_images
 from olligi.imaging.normalizer import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from olligi.providers.ai_orchestrator import create_builtin_minimal_frame
+from olligi.ui.icons import svg_icon, svg_pixmap, theme_icon_color
 from olligi.ui.styles import apply_elevation
 
 
@@ -150,22 +151,27 @@ class ComposeView(QWidget):
         mc_lay.addWidget(self.drop_list)
 
         m_btns = QHBoxLayout()
-        btn_add = QPushButton("+ 파일 선택")
-        btn_add.setObjectName("SecondaryBtn")
-        btn_add.clicked.connect(self._pick_media)
-        btn_up = QPushButton("▲ 위로")
-        btn_up.setObjectName("SecondaryBtn")
-        btn_up.clicked.connect(lambda: self._move_selected(-1))
-        btn_dn = QPushButton("▼ 아래로")
-        btn_dn.setObjectName("SecondaryBtn")
-        btn_dn.clicked.connect(lambda: self._move_selected(1))
-        btn_rm = QPushButton("선택 삭제")
-        btn_rm.setObjectName("DangerBtn")
-        btn_rm.clicked.connect(self._remove_selected)
-        btn_clr = QPushButton("비우기")
-        btn_clr.setObjectName("SecondaryBtn")
-        btn_clr.clicked.connect(self.clear_media)
-        for b in (btn_add, btn_up, btn_dn, btn_rm, btn_clr):
+        m_btns.setSpacing(8)
+        self.btn_add = QPushButton("  파일 선택")
+        self.btn_add.setObjectName("SecondaryBtn")
+        self.btn_add.setIconSize(QSize(18, 18))
+        self.btn_add.clicked.connect(self._pick_media)
+        self.btn_up = QPushButton("  위로")
+        self.btn_up.setObjectName("SecondaryBtn")
+        self.btn_up.setIconSize(QSize(16, 16))
+        self.btn_up.clicked.connect(lambda: self._move_selected(-1))
+        self.btn_dn = QPushButton("  아래로")
+        self.btn_dn.setObjectName("SecondaryBtn")
+        self.btn_dn.setIconSize(QSize(16, 16))
+        self.btn_dn.clicked.connect(lambda: self._move_selected(1))
+        self.btn_rm = QPushButton("  선택 삭제")
+        self.btn_rm.setObjectName("DangerBtn")
+        self.btn_rm.setIconSize(QSize(17, 17))
+        self.btn_rm.clicked.connect(self._remove_selected)
+        self.btn_clr = QPushButton("비우기")
+        self.btn_clr.setObjectName("SecondaryBtn")
+        self.btn_clr.clicked.connect(self.clear_media)
+        for b in (self.btn_add, self.btn_up, self.btn_dn, self.btn_rm, self.btn_clr):
             m_btns.addWidget(b)
         m_btns.addStretch()
         mc_lay.addLayout(m_btns)
@@ -182,12 +188,13 @@ class ComposeView(QWidget):
         tc_head = QHBoxLayout()
         tc_title = QLabel("2. 문구 · 캡션 · 템플릿 설정")
         tc_title.setObjectName("SectionTitle")
-        btn_ai = QPushButton("✨ AI 캡션 자동 작성")
-        btn_ai.setObjectName("ChipBtn")
-        btn_ai.clicked.connect(self._request_ai_caption)
+        self.btn_ai = QPushButton("  AI 캡션 자동 작성")
+        self.btn_ai.setObjectName("ChipBtn")
+        self.btn_ai.setIconSize(QSize(17, 17))
+        self.btn_ai.clicked.connect(self._request_ai_caption)
         tc_head.addWidget(tc_title)
         tc_head.addStretch()
-        tc_head.addWidget(btn_ai)
+        tc_head.addWidget(self.btn_ai)
         tc_lay.addLayout(tc_head)
 
         self.ed_title = QLineEdit()
@@ -278,19 +285,23 @@ class ComposeView(QWidget):
         sc_lay.addLayout(preset_row)
 
         action_row = QHBoxLayout()
-        btn_preview = QPushButton("미리보기 합성")
-        btn_preview.setObjectName("SecondaryBtn")
-        btn_preview.clicked.connect(self.update_preview)
-        btn_schedule = QPushButton("📅 예약 등록")
-        btn_schedule.setObjectName("PrimaryBtn")
-        btn_schedule.clicked.connect(lambda: self._submit(publish_now=False))
-        btn_now = QPushButton("🚀 지금 바로 게시")
-        btn_now.setObjectName("SecondaryBtn")
-        btn_now.clicked.connect(lambda: self._submit(publish_now=True))
-        action_row.addWidget(btn_preview)
+        action_row.setSpacing(10)
+        self.btn_preview = QPushButton("  미리보기 합성")
+        self.btn_preview.setObjectName("SecondaryBtn")
+        self.btn_preview.setIconSize(QSize(18, 18))
+        self.btn_preview.clicked.connect(self.update_preview)
+        self.btn_schedule = QPushButton("  예약 등록")
+        self.btn_schedule.setObjectName("PrimaryBtn")
+        self.btn_schedule.setIconSize(QSize(18, 18))
+        self.btn_schedule.clicked.connect(lambda: self._submit(publish_now=False))
+        self.btn_now = QPushButton("  지금 바로 게시")
+        self.btn_now.setObjectName("SecondaryBtn")
+        self.btn_now.setIconSize(QSize(18, 18))
+        self.btn_now.clicked.connect(lambda: self._submit(publish_now=True))
+        action_row.addWidget(self.btn_preview)
         action_row.addStretch()
-        action_row.addWidget(btn_now)
-        action_row.addWidget(btn_schedule)
+        action_row.addWidget(self.btn_now)
+        action_row.addWidget(self.btn_schedule)
         sc_lay.addLayout(action_row)
         left_lay.addWidget(sched_card)
 
@@ -336,9 +347,18 @@ class ComposeView(QWidget):
         self.preview_img.setStyleSheet("border-radius:10px;color:#94a3b8;font-size:12px;")
         in_lay.addWidget(self.preview_img)
 
-        in_icons = QLabel("♡   💬   ↗")
-        in_icons.setStyleSheet("font-size:15px;")
-        in_lay.addWidget(in_icons)
+        in_icons_row = QHBoxLayout()
+        in_icons_row.setSpacing(14)
+        self.ic_heart = QLabel()
+        self.ic_comment = QLabel()
+        self.ic_share = QLabel()
+        self.ic_bookmark = QLabel()
+        in_icons_row.addWidget(self.ic_heart)
+        in_icons_row.addWidget(self.ic_comment)
+        in_icons_row.addWidget(self.ic_share)
+        in_icons_row.addStretch()
+        in_icons_row.addWidget(self.ic_bookmark)
+        in_lay.addLayout(in_icons_row)
 
         self.lbl_preview_cap = QLabel(f"<b>@{ctx.config.instagram.target_username}</b> 캡션 미리보기…")
         self.lbl_preview_cap.setWordWrap(True)
@@ -365,6 +385,7 @@ class ComposeView(QWidget):
 
         self.table = QTableWidget(0, 4)
         self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setDefaultSectionSize(40)
         self.table.setHorizontalHeaderLabels(["예약 시각", "제목", "유형", "상태"])
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -390,7 +411,25 @@ class ComposeView(QWidget):
         root.addWidget(splitter, 1)
 
         self._set_default_next_slot()
+        self.refresh_icons(ctx.config.ui.theme)
         self.refresh()
+
+    def refresh_icons(self, theme: str = "light") -> None:
+        fg = theme_icon_color(theme, "default")
+        acc = theme_icon_color(theme, "accent")
+        dng = theme_icon_color(theme, "danger")
+        self.btn_add.setIcon(svg_icon("photo", acc, 18))
+        self.btn_up.setIcon(svg_icon("up", fg, 16))
+        self.btn_dn.setIcon(svg_icon("down", fg, 16))
+        self.btn_rm.setIcon(svg_icon("trash", dng, 17))
+        self.btn_ai.setIcon(svg_icon("sparkles", acc, 17))
+        self.btn_preview.setIcon(svg_icon("studio", fg, 18))
+        self.btn_now.setIcon(svg_icon("send", acc, 18))
+        self.btn_schedule.setIcon(svg_icon("calendar", "#ffffff", 18))
+        self.ic_heart.setPixmap(svg_pixmap("heart", fg, 22))
+        self.ic_comment.setPixmap(svg_pixmap("comment", fg, 22))
+        self.ic_share.setPixmap(svg_pixmap("share", fg, 22))
+        self.ic_bookmark.setPixmap(svg_pixmap("bookmark", fg, 22))
 
     def _tz(self) -> ZoneInfo:
         try:
@@ -508,8 +547,9 @@ class ComposeView(QWidget):
         if not imgs:
             vids = [p for p in self._media_paths if p.suffix.lower() in VIDEO_EXTENSIONS]
             if vids:
-                self.preview_img.setText(f"🎬 릴스 동영상: {vids[0].name}")
-                self.lbl_insta_meta.setText("REELS")
+                self.preview_img.setPixmap(svg_pixmap("video", "#6366f1", 48))
+                self.preview_img.setToolTip(f"릴스 동영상: {vids[0].name}")
+                self.lbl_insta_meta.setText(f"REELS · {vids[0].name}")
             return
 
         out_dir = get_work_dir() / "_compose_preview"
