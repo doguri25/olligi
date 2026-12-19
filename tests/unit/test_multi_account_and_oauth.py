@@ -148,6 +148,7 @@ def test_discover_business_system_user_and_granular_scopes():
     # 1) Business Portfolio / System User (me/businesses -> owned_instagram_accounts)
     respx.get(f"{base}/me/accounts").mock(return_value=httpx.Response(200, json={"data": []}))
     respx.get(f"{base}/me").mock(return_value=httpx.Response(200, json={"id": "sys_1", "name": "System User"}))
+    respx.get(f"{base}/me/instagram_accounts").mock(return_value=httpx.Response(200, json={"data": []}))
     respx.get(f"{base}/me/assigned_pages").mock(return_value=httpx.Response(200, json={"data": []}))
     respx.get(f"{base}/me/businesses").mock(
         return_value=httpx.Response(
@@ -171,6 +172,7 @@ def test_discover_business_system_user_and_granular_scopes():
     respx.reset()
     respx.get(f"{base}/me/accounts").mock(return_value=httpx.Response(200, json={"data": []}))
     respx.get(f"{base}/me").mock(return_value=httpx.Response(200, json={"id": "u_1", "name": "User"}))
+    respx.get(f"{base}/me/instagram_accounts").mock(return_value=httpx.Response(200, json={"data": []}))
     respx.get(f"{base}/me/assigned_pages").mock(return_value=httpx.Response(200, json={"data": []}))
     respx.get(f"{base}/me/businesses").mock(return_value=httpx.Response(200, json={"data": []}))
     respx.get(f"{base}/debug_token").mock(
@@ -270,6 +272,94 @@ def test_capture_token_from_real_chrome_modes(monkeypatch):
             clipboard_reader=lambda: "",
             poll_interval=0.01,
         )
+
+
+@respx.mock
+def test_cross_host_190_does_not_mask_valid_fb_token():
+    from olligi.providers.base import TokenExpiredError
+
+    base = "https://graph.facebook.com/v21.0"
+    ig_base = "https://graph.instagram.com/v21.0"
+    respx.get(f"{base}/me/accounts").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/me").mock(return_value=httpx.Response(200, json={"id": "u1", "name": "Valid User"}))
+    respx.get(f"{base}/me/instagram_accounts").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/me/assigned_pages").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/me/businesses").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(f"{base}/debug_token").mock(return_value=httpx.Response(200, json={"data": {}}))
+    respx.get(f"{base}/me/permissions").mock(
+        return_value=httpx.Response(200, json={"data": [{"permission": "instagram_basic", "status": "granted"}]})
+    )
+    respx.get(f"{ig_base}/me").mock(
+        return_value=httpx.Response(
+            400,
+            json={"error": {"code": 190, "message": "Invalid OAuth access token - Cannot parse access token"}},
+        )
+    )
+
+    # 1) ig_user_id 없이 조회: TokenExpiredError(190)가 아니라 진단 포함 OlligiError를 반환해야 함
+    with pytest.raises(OlligiError) as exc_info:
+        resolve_meta_accounts_from_token("EAABvalidFBTOKEN12345678901234567890")
+    assert not isinstance(exc_info.value, TokenExpiredError)
+    assert "진단 정보" in str(exc_info.value)
+    assert "Valid User" in str(exc_info.value)
+
+    # 2) 명시적 ig_user_id가 있으면 최우선 조회로 즉시 성공
+    respx.get(f"{base}/1784140001").mock(
+        return_value=httpx.Response(200, json={"id": "1784140001", "username": "eueuruaa"})
+    )
+    res_ok = resolve_meta_accounts_from_token("EAABvalidFBTOKEN12345678901234567890", ig_user_id="1784140001")
+    assert res_ok["accounts"][0]["ig_user_id"] == "1784140001"
+    assert res_ok["accounts"][0]["username"] == "eueuruaa"
+
+
+@respx.mock
+def test_subfield_fallback_and_page_access_token_discovery():
+    base = "https://graph.facebook.com/v21.0"
+    call_count = 0
+
+    def _me_accounts_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            return httpx.Response(
+                400,
+                json={"error": {"code": 100, "message": "Tried accessing nonexisting field"}},
+            )
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "p_1", "name": "내 페이지", "access_token": "PAGE_TOK_1"}]},
+        )
+
+    respx.get(f"{base}/me/accounts").mock(side_effect=_me_accounts_handler)
+    respx.get(f"{base}/p_1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "p_1",
+                "name": "내 페이지",
+                "instagram_business_account": {"id": "ig_p1", "username": "page_tok_ig"},
+            },
+        )
+    )
+    res = resolve_meta_accounts_from_token("EAABuserTOKEN12345678901234567890")
+    assert call_count == 2
+    assert res["accounts"][0]["ig_user_id"] == "ig_p1"
+    assert res["accounts"][0]["username"] == "page_tok_ig"
+
+
+def test_sanitize_wrapped_and_url_access_token():
+    from olligi.providers.meta_graph import sanitize_access_token
+
+    expected = "EAABsbCS1iHgBO1234567890abcdef+ghi/jkl=ZD"
+    assert sanitize_access_token(f"Bearer {expected}") == expected
+    assert sanitize_access_token(f'"{expected}",') == expected
+    assert sanitize_access_token("EAABsbCS1iHgBO1234567890\nabcdef+ghi/jkl=ZD") == expected
+    assert (
+        parse_meta_credentials_blob("EAABsbCS1iHgBO1234567890\nabcdef+ghi/jkl=ZD")["access_token"]
+        == expected
+    )
+    url_blob = "https://localhost/callback#access_token=EAABurlTOKEN12345678901234567890&expires_in=5184000"
+    assert parse_meta_credentials_blob(url_blob)["access_token"] == "EAABurlTOKEN12345678901234567890"
 
 
 @respx.mock

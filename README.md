@@ -33,7 +33,13 @@ Google Drive 폴더에 사진과 텍스트를 올려두면 매일 **12:00 / 18:0
 7. **크로스 플랫폼 설치 패키지**
    - macOS Apple Silicon (`arm64`): `Olligi-macos-arm64.dmg`
    - Windows (`x64`): `Olligi-Setup-win-x64.exe`
-   - Debian Linux (`amd64`): `olligi_1.4.1_amd64.deb`
+   - Debian Linux (`amd64`): `olligi_1.4.2_amd64.deb`
+
+## v1.4.2 주요 업데이트
+
+- **정상 토큰 오탐 `코드 190` 오류 수정**: Facebook 토큰(`EA...`)을 교차 호스트(`graph.instagram.com`)나 `debug_token`으로 시험할 때 반환되던 `Invalid OAuth access token - Cannot parse access token` 예외가 전체 탐색을 중단하던 문제를 해결했습니다.
+- **최소 필드 · 페이지 전용 토큰 폴백 강화**: `me/accounts` 필드 오류 시 최소 필드(`id,name,access_token,instagram_business_account`)로 재시도하고, 각 페이지의 전용 토큰으로 `/{page_id}` 및 `/{page_id}/instagram_accounts`를 추가 조회합니다.
+- **토큰 정규화 강화**: 줄바꿈으로 잘려 복사된 토큰, `Bearer ...`, 따옴표, URL 프래그먼트(`#access_token=...&expires_in=...`) 및 `+`/`/`/`=`/`|` 문자를 안전하게 추출·정제합니다.
 
 ## v1.4.1 주요 업데이트
 

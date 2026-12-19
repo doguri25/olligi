@@ -15,7 +15,11 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 
 from olligi.providers.base import OlligiError
-from olligi.providers.meta_graph import MetaGraphClient, is_instagram_login_token
+from olligi.providers.meta_graph import (
+    MetaGraphClient,
+    is_instagram_login_token,
+    sanitize_access_token,
+)
 
 REQUIRED_META_SCOPES = (
     "instagram_basic",
@@ -24,12 +28,13 @@ REQUIRED_META_SCOPES = (
     "pages_read_engagement",
 )
 
-_TOKEN_RE = re.compile(r"\b((?:EA|IG)[A-Za-z0-9_\-]{25,})\b")
+_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_\-])((?:EA|IG)[A-Za-z0-9_\-+=/.|]{25,})")
+_URL_TOKEN_RE = re.compile(r"access_token=([^&\s#\"']+)", re.IGNORECASE)
 _KEYVAL_RE = re.compile(r"^\s*([A-Za-z가-힣0-9_\- ]+?)\s*[:=]\s*[\"']?([^\"'\r\n]+?)[\"']?\s*$")
 
 
 def parse_meta_credentials_blob(raw_text: str) -> dict[str, str]:
-    """토큰 1개, JSON, .env, 또는 'App ID: ...' 혼합 텍스트에서 Meta 자격증명을 자동 파싱한다."""
+    """토큰 1개(줄바꿈 포함), URL 콜백, JSON, .env, 혼합 텍스트에서 Meta 자격증명을 자동 파싱한다."""
     text = (raw_text or "").strip()
     out: dict[str, str] = {}
     if not text:
@@ -43,7 +48,7 @@ def parse_meta_credentials_blob(raw_text: str) -> dict[str, str]:
                 lower_map = {str(k).lower().strip(): str(v).strip() for k, v in data.items() if v}
                 for key in ("access_token", "token", "meta_token", "long_lived_token", "user_token"):
                     if key in lower_map:
-                        out["access_token"] = lower_map[key]
+                        out["access_token"] = sanitize_access_token(lower_map[key])
                         break
                 for key in ("app_id", "client_id", "meta_app_id", "fb_app_id"):
                     if key in lower_map:
@@ -62,7 +67,24 @@ def parse_meta_credentials_blob(raw_text: str) -> dict[str, str]:
         except Exception:
             pass
 
-    # 2) KEY=VALUE / KEY: VALUE 줄 단위 파싱
+    # 2) URL / 쿼리 / 프래그먼트의 access_token=... 우선 추출
+    um = _URL_TOKEN_RE.search(text)
+    if um:
+        out["access_token"] = sanitize_access_token(um.group(1))
+
+    # 3) 줄바꿈으로 잘려 복사된 단일 토큰 처리 (base64 '=' 패딩 포함 허용)
+    first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    if (
+        "access_token" not in out
+        and first_line.startswith(("EA", "IG"))
+        and not any(ch in text for ch in (":", "{", "}", " "))
+    ):
+        joined = sanitize_access_token(text)
+        if joined.startswith(("EA", "IG")) and len(joined) >= 25:
+            out["access_token"] = joined
+            return out
+
+    # 4) KEY=VALUE / KEY: VALUE 줄 단위 파싱
     for line in text.splitlines():
         m = _KEYVAL_RE.match(line)
         if not m:
@@ -72,7 +94,7 @@ def parse_meta_credentials_blob(raw_text: str) -> dict[str, str]:
         if not v:
             continue
         if k in ("access_token", "token", "meta_token", "long_lived_token", "meta_access_token", "토큰"):
-            out.setdefault("access_token", v)
+            out.setdefault("access_token", sanitize_access_token(v))
         elif k in ("app_id", "client_id", "meta_app_id", "fb_app_id", "appid", "앱id"):
             out.setdefault("app_id", v)
         elif k in ("app_secret", "client_secret", "meta_app_secret", "fb_app_secret", "appsecret", "앱시크릿"):
@@ -80,11 +102,11 @@ def parse_meta_credentials_blob(raw_text: str) -> dict[str, str]:
         elif k in ("ig_user_id", "instagram_user_id", "igid", "인스타id"):
             out.setdefault("ig_user_id", v)
 
-    # 3) 텍스트 어디든 EA... 토큰이 있으면 추출
+    # 5) 텍스트 어디든 EA.../IG... 토큰이 있으면 추출
     if "access_token" not in out:
         tm = _TOKEN_RE.search(text)
         if tm:
-            out["access_token"] = tm.group(1)
+            out["access_token"] = sanitize_access_token(tm.group(1))
 
     return out
 
@@ -98,7 +120,7 @@ def resolve_meta_accounts_from_token(
     http_client: httpx.Client | None = None,
 ) -> dict[str, Any]:
     """토큰 1개(+ 선택 App ID/Secret, IG User ID)로 장기 토큰 교환 및 연결된 모든 인스타 계정을 조회한다."""
-    clean_token = (token or "").strip()
+    clean_token = sanitize_access_token(token)
     if not clean_token:
         raise OlligiError("Meta 액세스 토큰이 비어 있습니다.")
 

@@ -1,6 +1,6 @@
 ﻿#define MyAppName "올리기도우미"
 #define MyAppSlug "olligi"
-#define MyAppVersion "1.4.1"
+#define MyAppVersion "1.4.2"
 #define MyAppPublisher "doguri25"
 #define MyAppURL "https://github.com/doguri25/olligi"
 #define MyAppExeName "olligi.exe"

@@ -13,7 +13,7 @@ from olligi.browser.chrome_manager import ChromeManager, read_clipboard_text
 from olligi.browser.safety_guard import SafetyGuard, load_selectors
 from olligi.providers.base import ProviderUnavailableError
 
-_TOKEN_RE = re.compile(r"\b((?:EA|IG)[A-Za-z0-9_\-]{25,})\b")
+_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_\-])((?:EA|IG)[A-Za-z0-9_\-+=/.|]{25,})")
 
 _MAC_CHROME_EXPLORER_SCRIPT = r"""
 if application "Google Chrome" is running then
