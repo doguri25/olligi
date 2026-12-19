@@ -248,6 +248,7 @@ def test_capture_token_from_real_chrome_modes(monkeypatch):
 
     # 2) macOS AppleScript DOM 스캔으로 EA... 토큰 직접 감지
     ea_dom = "EAABdomTOKEN33333333333333333333333"
+    monkeypatch.setattr("olligi.browser.meta_setup.platform.system", lambda: "Darwin")
     monkeypatch.setattr("olligi.browser.meta_setup._try_read_macos_chrome_explorer_token", lambda: (ea_dom, True))
     res_dom = assistant.capture_token_from_graph_explorer(
         timeout_seconds=5,
