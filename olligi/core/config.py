@@ -74,6 +74,12 @@ def get_direct_posts_dir() -> Path:
     return path
 
 
+def get_updates_dir() -> Path:
+    path = get_app_home() / "updates"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 class InstagramConfig(BaseModel):
     target_username: str = "eueuruaa"
     graph_api_version: str = "v21.0"
@@ -205,6 +211,12 @@ class UIConfig(BaseModel):
     theme: Literal["light", "dark"] = "light"
 
 
+class UpdateConfig(BaseModel):
+    auto_check_on_startup: bool = True
+    skipped_version: str = ""
+    last_checked_at: str = ""
+
+
 class AppConfig(BaseModel):
     version: str = "1.2"
     active_account_id: str = ""
@@ -219,6 +231,7 @@ class AppConfig(BaseModel):
     gas: GasConfig = Field(default_factory=GasConfig)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
+    updates: UpdateConfig = Field(default_factory=UpdateConfig)
 
     def ensure_default_account(self) -> AccountProfile:
         if not self.accounts:

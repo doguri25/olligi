@@ -72,15 +72,20 @@ class SecretStore:
             use_memory = os.environ.get("OLLIGI_INMEMORY_KEYRING") == "1"
         self._use_memory = use_memory
         self._memory: dict[str, str] = {}
+        self._cache: dict[str, str | None] = {}
 
     def get(self, key: str) -> str | None:
         if self._use_memory:
             return self._memory.get(key)
+        if key in self._cache:
+            return self._cache[key]
         try:
             import keyring
 
             val = keyring.get_password(self.service_name, key)
-            return val if val else None
+            result = val if val else None
+            self._cache[key] = result
+            return result
         except Exception:
             return self._memory.get(key)
 
@@ -96,16 +101,20 @@ class SecretStore:
 
             if value:
                 keyring.set_password(self.service_name, key, value)
+                self._cache[key] = value
             else:
                 self.delete(key)
         except Exception:
             # Keyring 데몬이 없는 헤드리스 Linux 환경 fallback (세션 내 메모리)
             if value:
                 self._memory[key] = value
+                self._cache[key] = value
             else:
                 self._memory.pop(key, None)
+                self._cache[key] = None
 
     def delete(self, key: str) -> None:
+        self._cache[key] = None
         if self._use_memory:
             self._memory.pop(key, None)
             return

@@ -27,6 +27,17 @@ from PySide6.QtWidgets import (
 
 from olligi.app_context import AppContext
 from olligi.browser.chrome_manager import install_builtin_browser, is_builtin_browser_installed
+from olligi.core.links import (
+    CLAUDE_API_KEY_URL,
+    CLOUDFLARE_R2_URL,
+    GAS_HOME_URL,
+    GEMINI_API_KEY_URL,
+    GOOGLE_CLOUD_OAUTH_URL,
+    GOOGLE_DRIVE_URL,
+    META_APPS_CONSOLE_URL,
+    META_GRAPH_EXPLORER_URL,
+    META_TOKEN_DEBUGGER_URL,
+)
 from olligi.core.models import BatchLimitMode, ChromeMode, ComposeMode, HostingStrategy, QueueSort
 from olligi.storage.secrets import (
     CLAUDE_API_KEY,
@@ -39,7 +50,9 @@ from olligi.storage.secrets import (
     S3_ACCESS_KEY_ID,
     S3_SECRET_ACCESS_KEY,
 )
-from olligi.ui.icons import svg_icon, theme_icon_color
+from olligi.ui.icons import make_brand_pixmap, svg_icon, theme_icon_color
+from olligi.ui.widgets.link_helpers import with_link_buttons
+from olligi.version import APP_AUTHOR_CREDIT, APP_NAME, APP_REPO, APP_VERSION
 
 DAYS_KO = [
     ("MON", "월"),
@@ -67,6 +80,7 @@ class BrowserInstallWorker(QThread):
 class SettingsView(QWidget):
     settings_saved = Signal()
     theme_changed = Signal(str)
+    update_check_requested = Signal()
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -99,7 +113,70 @@ class SettingsView(QWidget):
         tabs.addTab(self._build_ai_tab(), "AI · 캡션")
         tabs.addTab(self._build_drive_tab(), "Google Drive")
         tabs.addTab(self._build_integration_tab(), "브라우저 · Meta · GAS · 테마")
+        tabs.addTab(self._build_about_tab(), "정보 · 업데이트")
         root.addWidget(tabs, 1)
+
+    def _build_about_tab(self) -> QWidget:
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QFrame
+
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setSpacing(14)
+
+        card = QFrame()
+        card.setObjectName("Card")
+        cl = QHBoxLayout(card)
+        cl.setContentsMargins(22, 20, 22, 20)
+        cl.setSpacing(18)
+        logo = QLabel()
+        logo.setFixedSize(64, 64)
+        logo.setPixmap(make_brand_pixmap(64))
+        info = QVBoxLayout()
+        info.setSpacing(4)
+        t = QLabel(f"{APP_NAME}  v{APP_VERSION}")
+        t.setObjectName("PageTitle")
+        author = QLabel(APP_AUTHOR_CREDIT)
+        author.setStyleSheet("font-size:16px;font-weight:700;")
+        author.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        repo = QLabel(f'<a href="{APP_REPO}">{APP_REPO}</a>')
+        repo.setOpenExternalLinks(True)
+        info.addWidget(t)
+        info.addWidget(author)
+        info.addWidget(repo)
+        cl.addWidget(logo)
+        cl.addLayout(info, 1)
+        lay.addWidget(card)
+
+        self.chk_auto_update = QCheckBox("앱 시작 시 자동으로 새 버전 업데이트 확인 (GitHub Releases)")
+        self.chk_auto_update.setChecked(self.ctx.config.updates.auto_check_on_startup)
+        lay.addWidget(self.chk_auto_update)
+
+        upd_row = QHBoxLayout()
+        self.lbl_last_checked = QLabel()
+        self.lbl_last_checked.setObjectName("MutedText")
+        btn_check = QPushButton("  지금 업데이트 확인")
+        btn_check.setObjectName("PrimaryBtn")
+        btn_check.setIcon(svg_icon("refresh", "#ffffff", 18))
+        btn_check.setIconSize(QSize(18, 18))
+        btn_check.clicked.connect(self.update_check_requested.emit)
+        upd_row.addWidget(self.lbl_last_checked)
+        upd_row.addStretch()
+        upd_row.addWidget(btn_check)
+        lay.addLayout(upd_row)
+
+        self.refresh_update_status()
+        lay.addStretch()
+        return w
+
+    def refresh_update_status(self) -> None:
+        if not hasattr(self, "lbl_last_checked"):
+            return
+        last = self.ctx.config.updates.last_checked_at
+        if last:
+            self.lbl_last_checked.setText(f"마지막 확인: {last[:19].replace('T', ' ')} UTC")
+        else:
+            self.lbl_last_checked.setText("아직 업데이트를 확인하지 않았습니다.")
 
     def _build_accounts_tab(self) -> QWidget:
         from olligi.ui.wizard.account_connect_dialog import AccountConnectDialog
@@ -356,8 +433,13 @@ class SettingsView(QWidget):
 
     def refresh_icons(self, theme: str = "light") -> None:
         self._refresh_time_list()
+        accent = theme_icon_color(theme, "accent")
         if hasattr(self, "btn_install_builtin"):
-            self.btn_install_builtin.setIcon(svg_icon("browser", theme_icon_color(theme, "accent"), 18))
+            self.btn_install_builtin.setIcon(svg_icon("browser", accent, 18))
+        ext_icon = svg_icon("external_link", accent, 15)
+        for btn in self.findChildren(QPushButton):
+            if btn.property("link_url"):
+                btn.setIcon(ext_icon)
 
     def add_time_slot(self, hhmm: str) -> None:
         if hhmm and hhmm not in self._schedule_times:
@@ -435,12 +517,19 @@ class SettingsView(QWidget):
         self.ed_claude_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.ed_claude_key.setPlaceholderText("비어두면 기존 저장값 유지 (미등록 시 브라우저 Claude 웹 사용)")
 
+        theme = self.ctx.config.ui.theme
         f.addRow("텍스트 AI 우선순위", self.ed_text_order)
         f.addRow(".txt 파일 처리 방식", self.cb_txt_post)
         f.addRow("브랜드 톤/지침", self.ed_brand_tone)
         f.addRow("고정 해시태그 (쉼표 구분)", self.ed_fixed_tags)
-        f.addRow("Gemini API 키 (Keyring)", self.ed_gemini_key)
-        f.addRow("Claude API 키 (Keyring)", self.ed_claude_key)
+        f.addRow(
+            "Gemini API 키 (Keyring)",
+            with_link_buttons(self.ed_gemini_key, [("Gemini 키 발급", GEMINI_API_KEY_URL)], theme=theme),
+        )
+        f.addRow(
+            "Claude API 키 (Keyring)",
+            with_link_buttons(self.ed_claude_key, [("Claude 키 발급", CLAUDE_API_KEY_URL)], theme=theme),
+        )
         return w
 
     def _build_drive_tab(self) -> QWidget:
@@ -458,7 +547,15 @@ class SettingsView(QWidget):
         self.chk_backup_rendered = QCheckBox("합성 결과(_rendered/) 백업 저장")
         self.chk_backup_rendered.setChecked(d.save_rendered_backup)
 
-        f.addRow("대기열 폴더명", self.ed_queue_name)
+        theme = self.ctx.config.ui.theme
+        f.addRow(
+            "대기열 폴더명",
+            with_link_buttons(
+                self.ed_queue_name,
+                [("드라이브 열기", GOOGLE_DRIVE_URL), ("OAuth 발급", GOOGLE_CLOUD_OAUTH_URL)],
+                theme=theme,
+            ),
+        )
         f.addRow("대기열 폴더 ID (선택)", self.ed_queue_id)
         f.addRow("공용 템플릿 폴더명", self.ed_tpl_name)
         f.addRow("공용 템플릿 폴더 ID (선택)", self.ed_tpl_id)
@@ -541,16 +638,40 @@ class SettingsView(QWidget):
         f.addRow("브라우저 엔진 (내장/외장)", self.cb_chrome_mode)
         f.addRow("내장 Chromium 상태", br_row)
         f.addRow("CDP 디버깅 포트", self.sp_chrome_port)
+        theme = self.ctx.config.ui.theme
         f.addRow("인스타그램 계정명", self.ed_ig_user)
         f.addRow("Instagram User ID", self.ed_meta_ig_id)
-        f.addRow("Meta Long-Lived Token", self.ed_meta_token)
-        f.addRow("Meta App ID", self.ed_meta_app_id)
-        f.addRow("Meta App Secret", self.ed_meta_secret)
-        f.addRow("GAS Web App URL", self.ed_gas_url)
+        f.addRow(
+            "Meta Long-Lived Token",
+            with_link_buttons(
+                self.ed_meta_token,
+                [("토큰 발급", META_GRAPH_EXPLORER_URL), ("토큰 검사", META_TOKEN_DEBUGGER_URL)],
+                theme=theme,
+            ),
+        )
+        f.addRow(
+            "Meta App ID",
+            with_link_buttons(self.ed_meta_app_id, [("Meta 앱 콘솔", META_APPS_CONSOLE_URL)], theme=theme),
+        )
+        f.addRow(
+            "Meta App Secret",
+            with_link_buttons(self.ed_meta_secret, [("앱 설정", META_APPS_CONSOLE_URL)], theme=theme),
+        )
+        f.addRow(
+            "GAS Web App URL",
+            with_link_buttons(self.ed_gas_url, [("GAS 열기", GAS_HOME_URL)], theme=theme),
+        )
         f.addRow("GAS HMAC Secret", self.ed_gas_secret)
         f.addRow("임시 미디어 호스팅", self.cb_host)
         f.addRow("S3 Endpoint / Bucket / Base", self._triple_row(self.ed_s3_endpoint, self.ed_s3_bucket, self.ed_s3_public))
-        f.addRow("S3 Access / Secret Key", self._double_row(self.ed_s3_ak, self.ed_s3_sk))
+        f.addRow(
+            "S3 Access / Secret Key",
+            with_link_buttons(
+                self._double_row(self.ed_s3_ak, self.ed_s3_sk),
+                [("R2 콘솔", CLOUDFLARE_R2_URL)],
+                theme=theme,
+            ),
+        )
         return w
 
     @staticmethod
@@ -650,6 +771,8 @@ class SettingsView(QWidget):
         cfg.chrome.debug_port = self.sp_chrome_port.value()
         new_theme = str(self.cb_theme.currentData())
         cfg.ui.theme = new_theme  # type: ignore[assignment]
+        if hasattr(self, "chk_auto_update"):
+            cfg.updates.auto_check_on_startup = self.chk_auto_update.isChecked()
 
         cfg.media_hosting.strategy = HostingStrategy(self.cb_host.currentData())
         cfg.media_hosting.s3_endpoint_url = self.ed_s3_endpoint.text().strip()

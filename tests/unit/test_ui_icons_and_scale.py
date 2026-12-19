@@ -58,3 +58,101 @@ def test_enlarged_typography_and_buttons():
         assert "min-height: 44px;" in css
         assert "min-height: 46px;" in css
         assert "min-width: 264px;" in css
+        assert "#MacAccountPicker" in css
+        assert "#MacAccountMenu" in css
+        assert "QComboBox::down-arrow" in css
+        assert "QComboBox QAbstractItemView::item" in css
+        assert "QDialog, QMessageBox, QWizard" in css
+        assert "QToolTip" in css
+        assert "QCalendarWidget" in css
+        assert "QCheckBox::indicator:checked" in css
+        assert "QProgressBar::chunk" in css
+
+
+def test_mac_account_picker_api_and_signals():
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication
+
+    from olligi.ui.widgets.account_picker import MacAccountPicker
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    picker = MacAccountPicker(compact=False, show_add_action=True, theme="light")
+    changed: list[int] = []
+    picker.currentIndexChanged.connect(changed.append)
+
+    picker.addItem("@eueuruaa (기본)", "default", username="eueuruaa", subtitle="기본 계정")
+    picker.addItem("@brand_two (서브)", "acc_2", username="brand_two", subtitle="서브 페이지")
+    assert picker.count() == 2
+    assert picker.currentData() == "default"
+    assert picker.findData("acc_2") == 1
+    assert "@eueuruaa" in picker.lbl_title.text()
+
+    picker.setCurrentIndex(1)
+    assert picker.currentData() == "acc_2"
+    assert changed == [1]
+    assert "@brand_two" in picker.lbl_title.text()
+
+    picker.set_theme("dark")
+    picker.clear()
+    assert picker.count() == 0
+
+
+def test_mac_chrome_event_filter_polishes_popups_and_combos():
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QMessageBox, QWizard
+
+    from olligi.ui.mac_chrome import (
+        install_mac_chrome,
+        polish_combo_box,
+        polish_menu,
+        polish_message_box,
+        polish_wizard,
+    )
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    f1 = install_mac_chrome(app)
+    f2 = install_mac_chrome(app)
+    assert f1 is f2
+
+    cb = QComboBox()
+    cb.addItems(["A", "B", "C"])
+    polish_combo_box(cb)
+    popup = cb.view().parentWidget()
+    if popup is not None and popup is not cb:
+        assert popup.objectName() == "MacComboPopup"
+        assert popup.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    menu = QMenu()
+    polish_menu(menu)
+    assert menu.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    tray_menu = QMenu()
+    tray_menu.setProperty("_mac_chrome_skip", True)
+    polish_menu(tray_menu)
+    assert not tray_menu.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    box = QMessageBox()
+    ok_btn = box.addButton(QMessageBox.StandardButton.Ok)
+    cancel_btn = box.addButton(QMessageBox.StandardButton.Cancel)
+    polish_message_box(box)
+    assert ok_btn.objectName() == "PrimaryBtn"
+    assert cancel_btn.objectName() == "SecondaryBtn"
+
+    wiz = QWizard()
+    polish_wizard(wiz)
+    assert wiz.wizardStyle() == QWizard.WizardStyle.ModernStyle
+    assert wiz.button(QWizard.WizardButton.NextButton).objectName() == "PrimaryBtn"
+    assert wiz.button(QWizard.WizardButton.FinishButton).objectName() == "PrimaryBtn"
+    assert wiz.button(QWizard.WizardButton.BackButton).objectName() == "SecondaryBtn"
+    assert wiz.button(QWizard.WizardButton.CancelButton).objectName() == "SecondaryBtn"
+
+    cb.close()
+    menu.close()
+    tray_menu.close()
+    box.close()
+    wiz.close()

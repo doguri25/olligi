@@ -2,7 +2,10 @@
 
 APP_NAME = "올리기도우미"
 APP_SLUG = "olligi"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 APP_BUNDLE_ID = "com.doguri.olligi"
 APP_REPO = "https://github.com/doguri25/olligi"
+GITHUB_REPO_SLUG = "doguri25/olligi"
+APP_AUTHOR_EMAIL = "raccoon@ai.cne.go.kr"
+APP_AUTHOR_CREDIT = "만든사람: raccoon@ai.cne.go.kr"
 KEYRING_SERVICE = "com.doguri.olligi"

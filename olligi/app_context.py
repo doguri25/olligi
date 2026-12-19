@@ -1,23 +1,12 @@
-"""앱 전역 의존성 주입(DI) 컨테이너."""
+"""앱 전역 의존성 주입(DI) 컨테이너 — 빠른 첫 실행을 위해 무거운 모듈은 지연 임포트."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from olligi.browser.chrome_manager import ChromeManager
-from olligi.browser.claude_web import ClaudeWebProvider
-from olligi.browser.gas_deploy import GasDeployAssistant
-from olligi.browser.gemini_web import GeminiWebProvider
-from olligi.browser.meta_setup import MetaSetupAssistant
 from olligi.core.config import AccountProfile, AppConfig, load_config, save_config
-from olligi.core.pipeline import PublishPipeline
-from olligi.providers.ai_orchestrator import AIOrchestrator
-from olligi.providers.claude_api import ClaudeAPIProvider
-from olligi.providers.drive_client import GoogleDriveClient
-from olligi.providers.gas_client import GasWebAppClient
-from olligi.providers.gemini_api import GeminiAPIProvider
-from olligi.providers.meta_graph import MetaGraphClient
-from olligi.scheduler.cron_manager import CronManager
 from olligi.storage.database import Database
 from olligi.storage.repositories import (
     DirectPostRepository,
@@ -40,6 +29,16 @@ from olligi.storage.secrets import (
     SecretStore,
 )
 
+if TYPE_CHECKING:
+    from olligi.browser.gas_deploy import GasDeployAssistant
+    from olligi.browser.meta_setup import MetaSetupAssistant
+    from olligi.core.pipeline import PublishPipeline
+    from olligi.providers.ai_orchestrator import AIOrchestrator
+    from olligi.providers.drive_client import GoogleDriveClient
+    from olligi.providers.gas_client import GasWebAppClient
+    from olligi.providers.meta_graph import MetaGraphClient
+    from olligi.scheduler.cron_manager import CronManager
+
 
 class AppContext:
     def __init__(self, config: AppConfig | None = None) -> None:
@@ -50,21 +49,53 @@ class AppContext:
         self.direct_repo = DirectPostRepository(self.db)
         self.log_repo = LogRepository(self.db)
         self.token_repo = TokenStateRepository(self.db)
-
         self.chrome = ChromeManager(self.config.chrome)
-        self.meta_setup = MetaSetupAssistant(self.chrome)
-        self.gas_deploy = GasDeployAssistant(self.chrome)
-        self.drive_client = GoogleDriveClient(
-            client_config_json=self.secrets.get(GOOGLE_OAUTH_CLIENT_JSON),
-            token_json=self.secrets.get(GOOGLE_OAUTH_TOKEN_JSON),
-        )
-        self.scheduler = CronManager(
-            schedule_config=self.config.schedule,
-            on_publish_slot=self._on_scheduled_publish,
-            on_prepare_slot=self._on_scheduled_prepare,
-            on_token_check=self._on_token_check,
-            on_direct_post=self._on_direct_post,
-        )
+
+        self._meta_setup: MetaSetupAssistant | None = None
+        self._gas_deploy: GasDeployAssistant | None = None
+        self._drive_client: GoogleDriveClient | None = None
+        self._scheduler: CronManager | None = None
+
+    @property
+    def meta_setup(self) -> MetaSetupAssistant:
+        if self._meta_setup is None:
+            from olligi.browser.meta_setup import MetaSetupAssistant
+
+            self._meta_setup = MetaSetupAssistant(self.chrome)
+        return self._meta_setup
+
+    @property
+    def gas_deploy(self) -> GasDeployAssistant:
+        if self._gas_deploy is None:
+            from olligi.browser.gas_deploy import GasDeployAssistant
+
+            self._gas_deploy = GasDeployAssistant(self.chrome)
+        return self._gas_deploy
+
+    @property
+    def drive_client(self) -> GoogleDriveClient:
+        if self._drive_client is None:
+            from olligi.providers.drive_client import GoogleDriveClient
+
+            self._drive_client = GoogleDriveClient(
+                client_config_json=self.secrets.get(GOOGLE_OAUTH_CLIENT_JSON),
+                token_json=self.secrets.get(GOOGLE_OAUTH_TOKEN_JSON),
+            )
+        return self._drive_client
+
+    @property
+    def scheduler(self) -> CronManager:
+        if self._scheduler is None:
+            from olligi.scheduler.cron_manager import CronManager
+
+            self._scheduler = CronManager(
+                schedule_config=self.config.schedule,
+                on_publish_slot=self._on_scheduled_publish,
+                on_prepare_slot=self._on_scheduled_prepare,
+                on_token_check=self._on_token_check,
+                on_direct_post=self._on_direct_post,
+            )
+        return self._scheduler
 
     def sync_direct_schedules(self) -> None:
         self.scheduler.sync_direct_posts(self.direct_repo.list_scheduled())
@@ -103,10 +134,17 @@ class AppContext:
     def save_config(self) -> None:
         save_config(self.config)
         self.chrome.config = self.config.chrome
-        self.scheduler.reload(self.config.schedule)
-        self.sync_direct_schedules()
+        if self._scheduler is not None:
+            self._scheduler.reload(self.config.schedule)
+            self.sync_direct_schedules()
 
     def build_ai_orchestrator(self) -> AIOrchestrator:
+        from olligi.browser.claude_web import ClaudeWebProvider
+        from olligi.browser.gemini_web import GeminiWebProvider
+        from olligi.providers.ai_orchestrator import AIOrchestrator
+        from olligi.providers.claude_api import ClaudeAPIProvider
+        from olligi.providers.gemini_api import GeminiAPIProvider
+
         gemini_api = GeminiAPIProvider(
             api_key=self.secrets.get(GEMINI_API_KEY),
             text_model=self.config.ai.gemini_text_model,
@@ -140,6 +178,8 @@ class AppContext:
         )
 
     def build_meta_client(self, account_id: str | None = None) -> MetaGraphClient:
+        from olligi.providers.meta_graph import MetaGraphClient
+
         creds = self.get_account_meta_credentials(account_id)
         return MetaGraphClient(
             access_token=creds["access_token"],
@@ -148,12 +188,16 @@ class AppContext:
         )
 
     def build_gas_client(self) -> GasWebAppClient:
+        from olligi.providers.gas_client import GasWebAppClient
+
         return GasWebAppClient(
             web_app_url=self.config.gas.web_app_url,
             hmac_secret=self.secrets.get(GAS_HMAC_SECRET) or "",
         )
 
     def build_pipeline(self, account_id: str | None = None) -> PublishPipeline:
+        from olligi.core.pipeline import PublishPipeline
+
         acc = self.config.get_account(account_id) if account_id else self.get_active_account()
         target_id = acc.id if acc else self.get_active_account().id
         cfg = self.config.model_copy(deep=True)
@@ -211,7 +255,7 @@ class AppContext:
             days_left = (exp - datetime.now(timezone.utc)).days
             if days_left <= 0:
                 self.token_repo.upsert("meta_ig", status="EXPIRED")
-                self.log_repo.add("ERROR", "TOKEN", "Meta 액세스 토큰이 만료되었습니다. Chrome으로 갱신하세요.")
+                self.log_repo.add("ERROR", "TOKEN", "Meta 액세스 토큰이 만료되었습니다. 브라우저로 갱신하세요.")
             elif days_left in self.config.notifications.token_expiry_warn_days:
                 self.token_repo.upsert("meta_ig", status="EXPIRING_SOON")
                 self.log_repo.add("WARN", "TOKEN", f"Meta 액세스 토큰 만료 D-{days_left}입니다.")

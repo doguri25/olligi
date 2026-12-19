@@ -47,6 +47,7 @@ from olligi.imaging.normalizer import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from olligi.providers.ai_orchestrator import create_builtin_minimal_frame
 from olligi.ui.icons import svg_icon, svg_pixmap, theme_icon_color
 from olligi.ui.styles import apply_elevation
+from olligi.ui.widgets.account_picker import MacAccountPicker
 
 
 class PhotoDropList(QListWidget):
@@ -203,7 +204,11 @@ class ComposeView(QWidget):
         tc_lay.addWidget(self.ed_title)
 
         opt_row = QHBoxLayout()
-        self.cb_account = QComboBox()
+        self.cb_account = MacAccountPicker(
+            compact=True,
+            show_add_action=False,
+            theme=ctx.config.ui.theme,
+        )
         self.cb_account.currentIndexChanged.connect(self._refresh_caption_preview)
         self.cb_mode = QComboBox()
         self.cb_mode.addItem("Mode 1 · PNG 프레임+텍스트", ComposeMode.MODE_1.value)
@@ -430,6 +435,7 @@ class ComposeView(QWidget):
         self.ic_comment.setPixmap(svg_pixmap("comment", fg, 22))
         self.ic_share.setPixmap(svg_pixmap("share", fg, 22))
         self.ic_bookmark.setPixmap(svg_pixmap("bookmark", fg, 22))
+        self.cb_account.set_theme(theme)
 
     def _tz(self) -> ZoneInfo:
         try:
@@ -657,7 +663,12 @@ class ComposeView(QWidget):
         self.cb_account.clear()
         sel = 0
         for idx, acc in enumerate(self.ctx.config.accounts):
-            self.cb_account.addItem(acc.display_label(), acc.id)
+            self.cb_account.addItem(
+                acc.display_label(),
+                acc.id,
+                username=acc.username,
+                subtitle=acc.label or acc.page_name or "Instagram",
+            )
             if acc.id == prev:
                 sel = idx
         self.cb_account.setCurrentIndex(sel)

@@ -33,7 +33,14 @@ Google Drive 폴더에 사진과 텍스트를 올려두면 매일 **12:00 / 18:0
 7. **크로스 플랫폼 설치 패키지**
    - macOS Apple Silicon (`arm64`): `Olligi-macos-arm64.dmg`
    - Windows (`x64`): `Olligi-Setup-win-x64.exe`
-   - Debian Linux (`amd64`): `olligi_1.3.0_amd64.deb`
+   - Debian Linux (`amd64`): `olligi_1.4.0_amd64.deb`
+
+## v1.4.0 주요 업데이트
+
+- **첫 실행 속도 최적화 (약 4.8배 단축)**: 지연 뷰 생성(Lazy Loading), Keyring 인메모리 캐시, SVG 아이콘 픽스맵 캐시, 고속 내장 브라우저 탐지로 초기 창 표시 시간을 단축했습니다(`~4.7s → ~1.0s`).
+- **버전 · 제작자 표기 & 자동 업데이트**: 사이드바 푸터와 설정 `정보 · 업데이트` 탭에 `올리기도우미 v1.4.0` 및 `만든사람: raccoon@ai.cne.go.kr`을 표시하고, GitHub Releases 기반 자동 업데이트 확인·다운로드·설치 실행을 추가했습니다.
+- **macOS 스타일 계정 선택창 · 드롭다운 · 팝업 · 팝업메뉴**: 깨져 보이던 기본 콤보박스를 원형 그라데이션 아바타와 셰브론이 포함된 macOS 스타일 `MacAccountPicker`로 교체하고, 앱 전역의 `QComboBox`, `QMenu`, `QDialog`, `QMessageBox`, `QWizard`, `QCalendarWidget`, `QToolTip`, `QCheckBox`, `QProgressBar`를 둥근 반투명 macOS 스타일(`Fusion` + 전역 폴리셔)로 통일했습니다. 내장 Playwright Chromium도 앱에서 원클릭으로 설치·감지할 수 있습니다.
+- **토큰 · API 발급 바로가기 버튼**: 설정 화면, 간편 계정 연결 마법사, 초기 설정 마법사의 모든 토큰/API 키 입력칸 옆에 공식 발급·검사 페이지(Meta Graph Explorer, Token Debugger, Meta 앱 콘솔, AI Studio Gemini, Anthropic Claude, GAS, Google Drive/Cloud OAuth, Cloudflare R2) 바로가기 버튼을 추가했습니다.
 
 ## v1.3.0 주요 업데이트
 

@@ -27,6 +27,11 @@ from PySide6.QtWidgets import (
 
 from olligi.app_context import AppContext
 from olligi.core.config import AccountProfile
+from olligi.core.links import (
+    META_APPS_CONSOLE_URL,
+    META_GRAPH_EXPLORER_URL,
+    META_TOKEN_DEBUGGER_URL,
+)
 from olligi.providers.meta_oauth import (
     MetaOAuthLocalFlow,
     parse_meta_credentials_blob,
@@ -34,6 +39,7 @@ from olligi.providers.meta_oauth import (
 )
 from olligi.storage.secrets import META_APP_ID, META_APP_SECRET
 from olligi.ui.icons import svg_icon, theme_icon_color
+from olligi.ui.widgets.link_helpers import make_link_button, with_link_buttons
 
 
 class _OAuthWorker(QThread):
@@ -207,6 +213,7 @@ class AccountConnectDialog(QDialog):
         lay.addWidget(self.ed_blob)
 
         row = QHBoxLayout()
+        theme = self.ctx.config.ui.theme
         btn_clip = QPushButton("  클립보드 붙여넣기")
         btn_clip.setObjectName("SecondaryBtn")
         btn_clip.setIcon(svg_icon("clipboard", "#334155", 18))
@@ -218,6 +225,8 @@ class AccountConnectDialog(QDialog):
         btn_lookup.setIconSize(QSize(18, 18))
         btn_lookup.clicked.connect(self._start_smart_lookup)
         row.addWidget(btn_clip)
+        row.addWidget(make_link_button("토큰 발급 열기", META_GRAPH_EXPLORER_URL, theme=theme))
+        row.addWidget(make_link_button("토큰 검사", META_TOKEN_DEBUGGER_URL, theme=theme))
         row.addStretch()
         row.addWidget(btn_lookup)
         lay.addLayout(row)
@@ -251,7 +260,11 @@ class AccountConnectDialog(QDialog):
         redir_row.addWidget(self.lbl_redir, 1)
         redir_row.addWidget(btn_copy_redir)
 
-        form.addRow("Meta App ID", self.ed_oauth_app_id)
+        theme = self.ctx.config.ui.theme
+        form.addRow(
+            "Meta App ID",
+            with_link_buttons(self.ed_oauth_app_id, [("앱 콘솔", META_APPS_CONSOLE_URL)], theme=theme),
+        )
         form.addRow("Meta App Secret", self.ed_oauth_secret)
         form.addRow("Redirect URI (1회 등록)", redir_row)
         form.addRow("콜백 포트", self.sp_oauth_port)

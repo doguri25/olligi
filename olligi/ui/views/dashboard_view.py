@@ -210,15 +210,16 @@ class DashboardView(QWidget):
         total_done = counts.get("COMPLETED", 0) + self.ctx.direct_repo.count_completed()
         self.lbl_done.setText(str(total_done))
 
-        snap = self.ctx.secrets.snapshot_status()
-        if snap[GOOGLE_OAUTH_TOKEN_JSON]:
+        has_drive = self.ctx.secrets.has(GOOGLE_OAUTH_TOKEN_JSON)
+        if has_drive:
             self.lbl_drive.setText(f"대기열: {cfg.drive.queue_folder_name} / 템플릿: {cfg.drive.templates_folder_name}")
             _set_badge(self.bdg_drive, "연결됨", "ok")
         else:
             self.lbl_drive.setText(f"폴더 설정: {cfg.drive.queue_folder_name} (OAuth 미인증)")
             _set_badge(self.bdg_drive, "설정 필요", "warn")
 
-        if snap[META_LONG_LIVED_TOKEN]:
+        has_meta = self.ctx.secrets.has(META_LONG_LIVED_TOKEN) or bool(self.ctx.get_account_meta_credentials()["access_token"])
+        if has_meta:
             self.lbl_meta.setText(f"@{cfg.instagram.target_username} 장기 토큰 Keyring 저장 완료")
             _set_badge(self.bdg_meta, "연결됨", "ok")
         else:
@@ -233,9 +234,9 @@ class DashboardView(QWidget):
             _set_badge(self.bdg_gas, "로컬 전용", "info")
 
         ai_modes = []
-        if snap[GEMINI_API_KEY]:
+        if self.ctx.secrets.has(GEMINI_API_KEY):
             ai_modes.append("Gemini API")
-        if snap[CLAUDE_API_KEY]:
+        if self.ctx.secrets.has(CLAUDE_API_KEY):
             ai_modes.append("Claude API")
         if ai_modes:
             self.lbl_ai.setText(f"API 우선 ({', '.join(ai_modes)}) → 실패 시 브라우저 웹 Fallback")
@@ -245,10 +246,7 @@ class DashboardView(QWidget):
             _set_badge(self.bdg_ai, "웹 Fallback", "info")
 
         engine = self.ctx.chrome.active_engine_label()
-        if self.ctx.chrome.is_cdp_alive(timeout=0.35):
-            self.lbl_browser.setText(f"{engine} · CDP 포트 {cfg.chrome.debug_port} 활성")
-            _set_badge(self.bdg_browser, "활성", "ok")
-        elif self.ctx.chrome.is_browser_ready():
+        if self.ctx.chrome.is_browser_ready(check_cdp=False):
             self.lbl_browser.setText(f"{engine} · 사용 준비 완료")
             _set_badge(self.bdg_browser, "준비됨", "ok")
         else:

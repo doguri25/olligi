@@ -79,7 +79,11 @@ def run_self_check() -> int:
 
     import PySide6.QtSvg  # noqa: F401
     import PySide6.QtWidgets  # noqa: F401
+    from olligi.core.updater import is_newer_version
     from olligi.ui.icons import svg_pixmap  # noqa: F401
+
+    assert is_newer_version("1.5.0", APP_VERSION)
+    assert not is_newer_version(APP_VERSION, APP_VERSION)
 
     print(f"SELF_CHECK_OK {APP_NAME} v{APP_VERSION}")
     return 0
@@ -103,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtWidgets import QApplication
 
     from olligi.app_context import AppContext
+    from olligi.ui.mac_chrome import install_mac_chrome
     from olligi.ui.main_window import MainWindow
     from olligi.ui.styles import get_stylesheet
     from olligi.ui.tray import make_app_icon
@@ -111,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(make_app_icon(128))
+    install_mac_chrome(app)
 
     # 단일 인스턴스 락
     server_name = "com.doguri.olligi.single_instance"
@@ -135,10 +141,17 @@ def main(argv: list[str] | None = None) -> int:
             conn.close()
         win._restore_window()
 
+    from PySide6.QtCore import QTimer
+
     single_server.newConnection.connect(_on_new_conn)
-    ctx.scheduler.start()
-    ctx.sync_direct_schedules()
     win.show()
+
+    def _deferred_boot() -> None:
+        ctx.scheduler.start()
+        ctx.sync_direct_schedules()
+        win.dashboard_view.refresh()
+
+    QTimer.singleShot(50, _deferred_boot)
     return app.exec()
 
 

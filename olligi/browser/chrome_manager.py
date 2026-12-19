@@ -97,24 +97,53 @@ def _scan_builtin_chromium_binary(root: Path) -> Path | None:
     return None
 
 
-def get_builtin_chromium_executable() -> Path | None:
-    """Playwright 전용 경로에 설치된 내장 Chromium 실행 파일 경로를 반환한다."""
-    browsers_dir = get_builtin_browsers_dir()
-    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
-    try:
-        from playwright.sync_api import sync_playwright
+_BUILTIN_EXE_CACHE: tuple[str, Path | None] | None = None
 
-        with sync_playwright() as pw:
-            exe = pw.chromium.executable_path
-            if exe and Path(exe).exists():
-                return Path(exe)
-    except Exception:
-        pass
-    return _scan_builtin_chromium_binary(browsers_dir)
+
+def invalidate_builtin_browser_cache() -> None:
+    global _BUILTIN_EXE_CACHE
+    _BUILTIN_EXE_CACHE = None
+
+
+def get_builtin_chromium_executable(allow_playwright_probe: bool = False) -> Path | None:
+    """Playwright 전용 경로에 설치된 내장 Chromium 실행 파일 경로를 반환한다.
+
+    UI 초기화 및 상태 표시에서는 빠른 파일시스템 스캔 + 캐시(<1ms)만 수행하며,
+    무거운 sync_playwright() Node 서브프로세스 프로브는 allow_playwright_probe=True일 때만 실행한다.
+    """
+    global _BUILTIN_EXE_CACHE
+    browsers_dir = get_builtin_browsers_dir()
+    dir_key = str(browsers_dir)
+    if _BUILTIN_EXE_CACHE is not None and _BUILTIN_EXE_CACHE[0] == dir_key:
+        cached = _BUILTIN_EXE_CACHE[1]
+        if cached is None or cached.exists():
+            return cached
+
+    found = _scan_builtin_chromium_binary(browsers_dir)
+    if found is not None:
+        _BUILTIN_EXE_CACHE = (dir_key, found)
+        return found
+
+    if allow_playwright_probe:
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = dir_key
+        try:
+            from playwright.sync_api import sync_playwright
+
+            with sync_playwright() as pw:
+                exe = pw.chromium.executable_path
+                if exe and Path(exe).exists():
+                    p = Path(exe)
+                    _BUILTIN_EXE_CACHE = (dir_key, p)
+                    return p
+        except Exception:
+            pass
+
+    _BUILTIN_EXE_CACHE = (dir_key, None)
+    return None
 
 
 def is_builtin_browser_installed() -> bool:
-    return get_builtin_chromium_executable() is not None
+    return get_builtin_chromium_executable(allow_playwright_probe=False) is not None
 
 
 def install_builtin_browser(progress_callback: Any | None = None) -> Path:
@@ -152,7 +181,8 @@ def install_builtin_browser(progress_callback: Any | None = None) -> Path:
         detail = "\n".join(tail[-5:])
         raise ProviderUnavailableError(f"내장 Chromium 설치 실패 (코드 {ret}): {detail}")
 
-    exe = get_builtin_chromium_executable()
+    invalidate_builtin_browser_cache()
+    exe = get_builtin_chromium_executable(allow_playwright_probe=True)
     if not exe:
         raise ProviderUnavailableError("설치는 완료되었지만 Chromium 실행 파일을 찾지 못했습니다.")
     return exe
@@ -195,8 +225,8 @@ class ChromeManager:
         except Exception:
             return False
 
-    def is_browser_ready(self) -> bool:
-        if self.is_cdp_alive(timeout=0.4):
+    def is_browser_ready(self, check_cdp: bool = False) -> bool:
+        if check_cdp and self.is_cdp_alive(timeout=0.35):
             return True
         if self.is_builtin_mode():
             return is_builtin_browser_installed()
@@ -204,7 +234,7 @@ class ChromeManager:
 
     def _resolve_launch_binary(self) -> Path:
         if self.is_builtin_mode():
-            exe = get_builtin_chromium_executable()
+            exe = get_builtin_chromium_executable(allow_playwright_probe=True)
             if not exe:
                 raise ProviderUnavailableError(
                     "Playwright 내장 Chromium이 아직 설치되지 않았습니다. "

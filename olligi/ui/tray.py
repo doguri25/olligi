@@ -7,7 +7,7 @@ from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon, QWidget
 
 from olligi.ui.icons import make_brand_icon, svg_icon
-from olligi.version import APP_NAME
+from olligi.version import APP_NAME, APP_VERSION
 
 
 def make_app_icon(size: int = 64) -> QIcon:
@@ -22,8 +22,9 @@ class OlligiTray(QSystemTrayIcon):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(make_app_icon(64), parent)
-        self.setToolTip(APP_NAME)
+        self.setToolTip(f"{APP_NAME} v{APP_VERSION}")
         menu = QMenu(parent)
+        menu.setProperty("_mac_chrome_skip", True)
 
         act_open = QAction(svg_icon("dashboard", "#334155", 16), f"{APP_NAME} 열기", menu)
         act_open.triggered.connect(self.show_window_requested.emit)

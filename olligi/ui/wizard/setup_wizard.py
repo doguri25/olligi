@@ -19,6 +19,15 @@ from PySide6.QtWidgets import (
 
 from olligi.app_context import AppContext
 from olligi.browser.chrome_manager import install_builtin_browser, is_builtin_browser_installed
+from olligi.core.links import (
+    CLAUDE_API_KEY_URL,
+    GEMINI_API_KEY_URL,
+    GOOGLE_CLOUD_OAUTH_URL,
+    GOOGLE_DRIVE_URL,
+    META_APPS_CONSOLE_URL,
+    META_GRAPH_EXPLORER_URL,
+    META_TOKEN_DEBUGGER_URL,
+)
 from olligi.core.models import ChromeMode
 from olligi.storage.secrets import (
     CLAUDE_API_KEY,
@@ -27,6 +36,7 @@ from olligi.storage.secrets import (
     META_LONG_LIVED_TOKEN,
 )
 from olligi.ui.icons import svg_icon
+from olligi.ui.widgets.link_helpers import make_link_button, with_link_buttons
 
 
 class SetupWizard(QWizard):
@@ -99,21 +109,29 @@ class SetupWizard(QWizard):
         row = QHBoxLayout()
         btn_apps = QPushButton("Meta 앱 콘솔 열기")
         btn_apps.setObjectName("SecondaryBtn")
-        btn_apps.clicked.connect(lambda: self._safe_open("https://developers.facebook.com/apps/"))
+        btn_apps.clicked.connect(lambda: self._safe_open(META_APPS_CONSOLE_URL))
         btn_exp = QPushButton("Graph API Explorer 열기")
         btn_exp.setObjectName("SecondaryBtn")
-        btn_exp.clicked.connect(lambda: self._safe_open("https://developers.facebook.com/tools/explorer/"))
+        btn_exp.clicked.connect(lambda: self._safe_open(META_GRAPH_EXPLORER_URL))
         row.addWidget(btn_apps)
         row.addWidget(btn_exp)
         lay.addLayout(row)
 
+        theme = self.ctx.config.ui.theme
         form = QFormLayout()
         self.ed_ig_id = QLineEdit(self.ctx.secrets.get(META_IG_USER_ID) or "")
         self.ed_token = QLineEdit()
         self.ed_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.ed_token.setPlaceholderText("발급한 Long-Lived Access Token 붙여넣기")
         form.addRow("Instagram User ID", self.ed_ig_id)
-        form.addRow("Access Token", self.ed_token)
+        form.addRow(
+            "Access Token",
+            with_link_buttons(
+                self.ed_token,
+                [("토큰 발급", META_GRAPH_EXPLORER_URL), ("토큰 검사", META_TOKEN_DEBUGGER_URL)],
+                theme=theme,
+            ),
+        )
         lay.addLayout(form)
         return page
 
@@ -121,13 +139,18 @@ class SetupWizard(QWizard):
         page = QWizardPage()
         page.setTitle("3단계: Google Drive & Apps Script 배포")
         lay = QVBoxLayout(page)
+        theme = self.ctx.config.ui.theme
+        link_row = QHBoxLayout()
         btn_gas = QPushButton("script.google.com 열기")
         btn_gas.setObjectName("SecondaryBtn")
         btn_gas.clicked.connect(lambda: self._safe_open("https://script.google.com/home"))
+        link_row.addWidget(btn_gas)
+        link_row.addWidget(make_link_button("Google Drive 열기", GOOGLE_DRIVE_URL, theme=theme))
+        link_row.addWidget(make_link_button("Drive OAuth 발급", GOOGLE_CLOUD_OAUTH_URL, theme=theme))
         self.ed_gas_url = QLineEdit(self.ctx.config.gas.web_app_url)
         self.ed_gas_url.setPlaceholderText("배포된 GAS Web App URL (https://script.google.com/macros/s/.../exec)")
         lay.addWidget(QLabel("PC가 꺼져 있을 때도 누락 없이 업로드하려면 gas/ 스크립트를 배포하세요."))
-        lay.addWidget(btn_gas)
+        lay.addLayout(link_row)
         lay.addWidget(self.ed_gas_url)
         lay.addStretch()
         return page
@@ -136,14 +159,21 @@ class SetupWizard(QWizard):
         page = QWizardPage()
         page.setTitle("4단계: AI API 키 등록 (선택)")
         lay = QVBoxLayout(page)
+        theme = self.ctx.config.ui.theme
         lay.addWidget(QLabel("API 키를 비워두면 선택한 브라우저의 Gemini / Claude 웹으로 자동 전환됩니다."))
         form = QFormLayout()
         self.ed_gemini = QLineEdit()
         self.ed_gemini.setEchoMode(QLineEdit.EchoMode.Password)
         self.ed_claude = QLineEdit()
         self.ed_claude.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow("Gemini API 키", self.ed_gemini)
-        form.addRow("Claude API 키", self.ed_claude)
+        form.addRow(
+            "Gemini API 키",
+            with_link_buttons(self.ed_gemini, [("Gemini 키 발급", GEMINI_API_KEY_URL)], theme=theme),
+        )
+        form.addRow(
+            "Claude API 키",
+            with_link_buttons(self.ed_claude, [("Claude 키 발급", CLAUDE_API_KEY_URL)], theme=theme),
+        )
         lay.addLayout(form)
         return page
 

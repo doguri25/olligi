@@ -1,13 +1,14 @@
-"""올리기도우미 메인 윈도우 (모던 사이드바, 6개 뷰, 라이트/다크 전환, 백그라운드 워커)."""
+"""올리기도우미 메인 윈도우 (지연 탭 생성 최적화, 버전/제작자 표기, 자동 업데이트)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QThread, Signal
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
-    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -20,20 +21,22 @@ from PySide6.QtWidgets import (
 )
 
 from olligi.app_context import AppContext
-from olligi.core.models import CaptionRequest
+from olligi.core.updater import UpdateInfo, check_for_updates, utc_now_iso
 from olligi.providers.base import UserActionRequiredError
 from olligi.ui.icons import make_brand_pixmap, svg_icon, theme_icon_color
+from olligi.ui.mac_chrome import install_mac_chrome
 from olligi.ui.styles import get_stylesheet
 from olligi.ui.tray import OlligiTray, make_app_icon
-from olligi.ui.views.compose_view import ComposeView
 from olligi.ui.views.dashboard_view import DashboardView
-from olligi.ui.views.logs_view import LogsView
-from olligi.ui.views.queue_view import QueueView
-from olligi.ui.views.settings_view import SettingsView
-from olligi.ui.views.template_studio_view import TemplateStudioView
-from olligi.ui.wizard.account_connect_dialog import AccountConnectDialog
-from olligi.ui.wizard.setup_wizard import open_setup_wizard
-from olligi.version import APP_NAME, APP_VERSION
+from olligi.ui.widgets.account_picker import MacAccountPicker
+from olligi.version import APP_AUTHOR_CREDIT, APP_NAME, APP_VERSION
+
+if TYPE_CHECKING:
+    from olligi.ui.views.compose_view import ComposeView
+    from olligi.ui.views.logs_view import LogsView
+    from olligi.ui.views.queue_view import QueueView
+    from olligi.ui.views.settings_view import SettingsView
+    from olligi.ui.views.template_studio_view import TemplateStudioView
 
 
 class PipelineWorker(QThread):
@@ -66,6 +69,8 @@ class CaptionWorker(QThread):
 
     def run(self) -> None:
         try:
+            from olligi.core.models import CaptionRequest
+
             ai = self.ctx.build_ai_orchestrator()
             res = ai.generate_caption(
                 CaptionRequest(
@@ -84,13 +89,41 @@ class CaptionWorker(QThread):
             self.failed.emit(str(exc), False)
 
 
+class UpdateCheckWorker(QThread):
+    checked = Signal(object, bool)  # UpdateInfo, manual
+    failed = Signal(str, bool)  # error, manual
+
+    def __init__(self, manual: bool = False) -> None:
+        super().__init__()
+        self.manual = manual
+
+    def run(self) -> None:
+        try:
+            info = check_for_updates(current_version=APP_VERSION)
+            self.checked.emit(info, self.manual)
+        except Exception as exc:
+            self.failed.emit(str(exc), self.manual)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
+        app_inst = QApplication.instance()
+        if isinstance(app_inst, QApplication):
+            install_mac_chrome(app_inst)
         self.ctx = ctx
         self._worker: PipelineWorker | None = None
         self._caption_worker: CaptionWorker | None = None
+        self._update_worker: UpdateCheckWorker | None = None
+        self._available_update: UpdateInfo | None = None
         self._force_quit = False
+
+        # 지연 생성 뷰 백킹 필드
+        self._compose_view: ComposeView | None = None
+        self._queue_view: QueueView | None = None
+        self._studio_view: TemplateStudioView | None = None
+        self._logs_view: LogsView | None = None
+        self._settings_view: SettingsView | None = None
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.setWindowIcon(make_app_icon(128))
@@ -127,39 +160,23 @@ class MainWindow(QMainWindow):
         sb_lay.addLayout(brand_row)
         sb_lay.addSpacing(10)
 
-        acc_row = QHBoxLayout()
-        acc_row.setSpacing(8)
-        self.account_combo = QComboBox()
+        self.account_combo = MacAccountPicker(
+            compact=False,
+            show_add_action=True,
+            theme=ctx.config.ui.theme,
+        )
         self.account_combo.currentIndexChanged.connect(self._on_account_combo_changed)
-        self.btn_add_acc = QPushButton()
-        self.btn_add_acc.setObjectName("ChipBtn")
-        self.btn_add_acc.setFixedSize(42, 42)
-        self.btn_add_acc.setIconSize(QSize(20, 20))
-        self.btn_add_acc.setToolTip("간편 계정 추가 (1-클릭 로그인 / 토큰 붙여넣기)")
-        self.btn_add_acc.clicked.connect(self._open_account_connect)
-        acc_row.addWidget(self.account_combo, 1)
-        acc_row.addWidget(self.btn_add_acc)
-        sb_lay.addLayout(acc_row)
+        self.account_combo.add_account_requested.connect(self._open_account_connect)
+        sb_lay.addWidget(self.account_combo)
         sb_lay.addSpacing(12)
         self._sync_account_combo()
 
+        # 스택: 시작 시 대시보드만 즉시 생성, 나머지 5개는 플레이스홀더로 두고 최초 접근 시 생성
         self.stack = QStackedWidget()
         self.dashboard_view = DashboardView(ctx)
-        self.compose_view = ComposeView(ctx)
-        self.queue_view = QueueView(ctx)
-        self.studio_view = TemplateStudioView(ctx)
-        self.logs_view = LogsView(ctx)
-        self.settings_view = SettingsView(ctx)
-
-        for v in (
-            self.dashboard_view,
-            self.compose_view,
-            self.queue_view,
-            self.studio_view,
-            self.logs_view,
-            self.settings_view,
-        ):
-            self.stack.addWidget(v)
+        self.stack.addWidget(self.dashboard_view)
+        for _ in range(5):
+            self.stack.addWidget(QWidget())
 
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
@@ -186,6 +203,14 @@ class MainWindow(QMainWindow):
 
         sb_lay.addStretch()
 
+        # 새 버전 알림 버튼 (업데이트 발견 시 노출)
+        self.btn_update_banner = QPushButton("  새 버전 업데이트")
+        self.btn_update_banner.setObjectName("PrimaryBtn")
+        self.btn_update_banner.setIconSize(QSize(18, 18))
+        self.btn_update_banner.setVisible(False)
+        self.btn_update_banner.clicked.connect(self._open_update_dialog)
+        sb_lay.addWidget(self.btn_update_banner)
+
         # 하단 상태 & 테마 토글
         self.lbl_sched_pill = QLabel("● 예약 감시 중")
         self.lbl_sched_pill.setObjectName("BadgeOk")
@@ -198,25 +223,32 @@ class MainWindow(QMainWindow):
         self.btn_theme.clicked.connect(self._toggle_theme)
         sb_lay.addWidget(self.btn_theme)
 
+        # 버전 & 제작자 푸터 (항상 표시)
+        footer = QFrame()
+        footer.setObjectName("Card")
+        fl = QVBoxLayout(footer)
+        fl.setContentsMargins(12, 10, 12, 10)
+        fl.setSpacing(2)
+        self.lbl_footer_ver = QLabel(f"{APP_NAME} v{APP_VERSION}")
+        self.lbl_footer_ver.setStyleSheet("font-size:13px;font-weight:700;")
+        self.lbl_footer_author = QLabel(APP_AUTHOR_CREDIT)
+        self.lbl_footer_author.setObjectName("MutedText")
+        self.lbl_footer_author.setStyleSheet("font-size:12px;")
+        self.lbl_footer_author.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        fl.addWidget(self.lbl_footer_ver)
+        fl.addWidget(self.lbl_footer_author)
+        sb_lay.addWidget(footer)
+
         layout.addWidget(sidebar)
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(central)
 
-        # 시그널 연결
+        # 대시보드 시그널 연결
         self.dashboard_view.run_now_clicked.connect(lambda: self._run_slot(dry_run=False))
         self.dashboard_view.dry_run_clicked.connect(lambda: self._run_slot(dry_run=True))
         self.dashboard_view.open_wizard_clicked.connect(self._open_wizard)
         self.dashboard_view.refresh_token_clicked.connect(self._open_account_connect)
         self.dashboard_view.open_compose_clicked.connect(lambda: self._navigate_to(1))
-
-        self.compose_view.publish_direct_requested.connect(self._publish_direct)
-        self.compose_view.ai_caption_requested.connect(self._generate_caption_async)
-        self.compose_view.schedules_changed.connect(self._refresh_all)
-
-        self.queue_view.scan_requested.connect(self._scan_queue)
-        self.queue_view.publish_folder_requested.connect(self._publish_specific)
-        self.settings_view.settings_saved.connect(self._refresh_all)
-        self.settings_view.theme_changed.connect(self._apply_theme)
 
         # 트레이
         self.tray = OlligiTray(self)
@@ -227,7 +259,88 @@ class MainWindow(QMainWindow):
         if OlligiTray.isSystemTrayAvailable():
             self.tray.show()
 
-        self._apply_theme(ctx.config.ui.theme)
+        self._refresh_nav_icons(ctx.config.ui.theme)
+
+        # 비차단 자동 업데이트 확인 (앱 첫 화면이 뜬 뒤 3초 후 백그라운드 실행)
+        if ctx.config.updates.auto_check_on_startup:
+            QTimer.singleShot(3000, lambda: self.check_updates_async(manual=False))
+
+    def _replace_stack_widget(self, index: int, widget: QWidget) -> None:
+        old = self.stack.widget(index)
+        self.stack.removeWidget(old)
+        self.stack.insertWidget(index, widget)
+        if old is not None:
+            old.deleteLater()
+
+    @property
+    def compose_view(self) -> ComposeView:
+        if self._compose_view is None:
+            from olligi.ui.views.compose_view import ComposeView
+
+            view = ComposeView(self.ctx)
+            view.publish_direct_requested.connect(self._publish_direct)
+            view.ai_caption_requested.connect(self._generate_caption_async)
+            view.schedules_changed.connect(self._refresh_all)
+            self._compose_view = view
+            self._replace_stack_widget(1, view)
+        return self._compose_view
+
+    @property
+    def queue_view(self) -> QueueView:
+        if self._queue_view is None:
+            from olligi.ui.views.queue_view import QueueView
+
+            view = QueueView(self.ctx)
+            view.scan_requested.connect(self._scan_queue)
+            view.publish_folder_requested.connect(self._publish_specific)
+            self._queue_view = view
+            self._replace_stack_widget(2, view)
+        return self._queue_view
+
+    @property
+    def studio_view(self) -> TemplateStudioView:
+        if self._studio_view is None:
+            from olligi.ui.views.template_studio_view import TemplateStudioView
+
+            view = TemplateStudioView(self.ctx)
+            self._studio_view = view
+            self._replace_stack_widget(3, view)
+        return self._studio_view
+
+    @property
+    def logs_view(self) -> LogsView:
+        if self._logs_view is None:
+            from olligi.ui.views.logs_view import LogsView
+
+            view = LogsView(self.ctx)
+            self._logs_view = view
+            self._replace_stack_widget(4, view)
+        return self._logs_view
+
+    @property
+    def settings_view(self) -> SettingsView:
+        if self._settings_view is None:
+            from olligi.ui.views.settings_view import SettingsView
+
+            view = SettingsView(self.ctx)
+            view.settings_saved.connect(self._refresh_all)
+            view.theme_changed.connect(self._apply_theme)
+            view.update_check_requested.connect(lambda: self.check_updates_async(manual=True))
+            self._settings_view = view
+            self._replace_stack_widget(5, view)
+        return self._settings_view
+
+    def _ensure_view_for_index(self, idx: int) -> None:
+        if idx == 1:
+            _ = self.compose_view
+        elif idx == 2:
+            _ = self.queue_view
+        elif idx == 3:
+            _ = self.studio_view
+        elif idx == 4:
+            _ = self.logs_view
+        elif idx == 5:
+            _ = self.settings_view
 
     def _navigate_to(self, idx: int) -> None:
         btn = self._nav_group.button(idx)
@@ -236,6 +349,7 @@ class MainWindow(QMainWindow):
         self._switch_page(idx)
 
     def _switch_page(self, idx: int) -> None:
+        self._ensure_view_for_index(idx)
         self.stack.setCurrentIndex(idx)
         self._refresh_nav_icons(self.ctx.config.ui.theme)
         self._refresh_all()
@@ -251,7 +365,8 @@ class MainWindow(QMainWindow):
         for btn, icon_name, idx in self._nav_meta:
             role = "active" if idx == current else "default"
             btn.setIcon(svg_icon(icon_name, theme_icon_color(theme, role), size=21))
-        self.btn_add_acc.setIcon(svg_icon("user_plus", theme_icon_color(theme, "accent"), size=20))
+        self.account_combo.set_theme(theme)
+        self.btn_update_banner.setIcon(svg_icon("download", "#ffffff", size=18))
         if theme == "light":
             self.btn_theme.setIcon(svg_icon("moon", theme_icon_color(theme, "default"), size=19))
             self.btn_theme.setText("  다크 모드")
@@ -264,12 +379,11 @@ class MainWindow(QMainWindow):
         if app:
             app.setStyleSheet(get_stylesheet(theme))
         self._refresh_nav_icons(theme)
-        if hasattr(self.compose_view, "refresh_icons"):
-            self.compose_view.refresh_icons(theme)
-        if hasattr(self.dashboard_view, "refresh_icons"):
-            self.dashboard_view.refresh_icons(theme)
-        if hasattr(self.settings_view, "refresh_icons"):
-            self.settings_view.refresh_icons(theme)
+        self.dashboard_view.refresh_icons(theme)
+        if self._compose_view is not None:
+            self._compose_view.refresh_icons(theme)
+        if self._settings_view is not None:
+            self._settings_view.refresh_icons(theme)
 
     def _sync_account_combo(self) -> None:
         self.account_combo.blockSignals(True)
@@ -277,7 +391,13 @@ class MainWindow(QMainWindow):
         active_id = self.ctx.get_active_account().id
         selected_idx = 0
         for idx, acc in enumerate(self.ctx.config.accounts):
-            self.account_combo.addItem(acc.display_label(), acc.id)
+            subtitle = acc.label or acc.page_name or "Instagram"
+            self.account_combo.addItem(
+                acc.display_label(),
+                acc.id,
+                username=acc.username,
+                subtitle=subtitle,
+            )
             if acc.id == active_id:
                 selected_idx = idx
         self.account_combo.setCurrentIndex(selected_idx)
@@ -291,6 +411,8 @@ class MainWindow(QMainWindow):
         self._refresh_all()
 
     def _open_account_connect(self) -> None:
+        from olligi.ui.wizard.account_connect_dialog import AccountConnectDialog
+
         dlg = AccountConnectDialog(self.ctx, parent=self)
         if dlg.exec():
             self._refresh_all()
@@ -298,15 +420,68 @@ class MainWindow(QMainWindow):
     def _refresh_all(self) -> None:
         self._sync_account_combo()
         self.dashboard_view.refresh()
-        self.compose_view.refresh()
-        self.queue_view.refresh()
-        self.logs_view.refresh()
-        self.settings_view.refresh_accounts()
+        if self._compose_view is not None:
+            self._compose_view.refresh()
+        if self._queue_view is not None:
+            self._queue_view.refresh()
+        if self._logs_view is not None:
+            self._logs_view.refresh()
+        if self._settings_view is not None:
+            self._settings_view.refresh_accounts()
         paused = self.ctx.scheduler.paused or not self.ctx.config.schedule.enabled
         self.lbl_sched_pill.setText("● 예약 일시정지" if paused else "● 예약 감시 중")
         self.lbl_sched_pill.setObjectName("BadgeWarn" if paused else "BadgeOk")
         self.lbl_sched_pill.style().unpolish(self.lbl_sched_pill)
         self.lbl_sched_pill.style().polish(self.lbl_sched_pill)
+
+    def check_updates_async(self, manual: bool = False) -> None:
+        if self._update_worker and self._update_worker.isRunning():
+            return
+        self._update_worker = UpdateCheckWorker(manual=manual)
+        self._update_worker.checked.connect(self._on_update_checked)
+        self._update_worker.failed.connect(self._on_update_failed)
+        self._update_worker.start()
+
+    def _on_update_checked(self, info: UpdateInfo, manual: bool) -> None:
+        self.ctx.config.updates.last_checked_at = utc_now_iso()
+        self.ctx.save_config()
+        if self._settings_view is not None:
+            self._settings_view.refresh_update_status()
+
+        skipped = self.ctx.config.updates.skipped_version
+        if info.has_update and (manual or info.latest_version != skipped):
+            self._available_update = info
+            self.btn_update_banner.setText(f"  새 버전 v{info.latest_version} 업데이트")
+            self.btn_update_banner.setVisible(True)
+            if manual:
+                self._open_update_dialog()
+            else:
+                self.tray.notify(APP_NAME, f"새 버전 v{info.latest_version}을 사용할 수 있습니다.")
+        elif manual:
+            QMessageBox.information(
+                self,
+                "최신 버전",
+                f"현재 최신 버전(v{APP_VERSION})을 사용 중입니다.",
+            )
+
+    def _on_update_failed(self, err: str, manual: bool) -> None:
+        if manual:
+            QMessageBox.warning(self, "업데이트 확인 실패", f"업데이트 서버에 연결하지 못했습니다.\n{err}")
+
+    def _open_update_dialog(self) -> None:
+        if not self._available_update:
+            return
+        from olligi.ui.wizard.update_dialog import UpdateDialog
+
+        dlg = UpdateDialog(self._available_update, parent=self)
+
+        def _on_skip(ver: str) -> None:
+            self.ctx.config.updates.skipped_version = ver
+            self.ctx.save_config()
+            self.btn_update_banner.setVisible(False)
+
+        dlg.version_skipped.connect(_on_skip)
+        dlg.exec()
 
     def _run_async(self, fn) -> None:
         if self._worker and self._worker.isRunning():
@@ -379,6 +554,8 @@ class MainWindow(QMainWindow):
         self._run_async(task)
 
     def _open_wizard(self) -> None:
+        from olligi.ui.wizard.setup_wizard import open_setup_wizard
+
         if open_setup_wizard(self.ctx, parent=self):
             self._refresh_all()
 

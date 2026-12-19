@@ -151,6 +151,16 @@ ICON_SVGS: dict[str, str] = {
         '<path d="m7 10 5 5 5-5"/>'
         '<path d="M4 20h16"/>'
     ),
+    "chevron_up_down": (
+        '<path d="m7 15 5 5 5-5"/>'
+        '<path d="m7 9 5-5 5 5"/>'
+    ),
+    "chevron_down": '<path d="m6 9 6 6 6-6"/>',
+    "external_link": (
+        '<path d="M15 3h6v6"/>'
+        '<path d="M10 14 21 3"/>'
+        '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'
+    ),
 }
 
 _BRAND_SVG = """
@@ -199,10 +209,19 @@ def _render_svg_bytes(svg: str, size: int) -> QPixmap:
     return pix
 
 
+_PIXMAP_CACHE: dict[tuple[str, str, int], QPixmap] = {}
+
+
 def svg_pixmap(name: str, color: str = "#334155", size: int = 22) -> QPixmap:
+    key = (name, color, size)
+    cached = _PIXMAP_CACHE.get(key)
+    if cached is not None and not cached.isNull():
+        return cached
     body = ICON_SVGS.get(name, ICON_SVGS["sparkles"]).replace("{color}", color)
     svg = _WRAP.format(color=color, body=body)
-    return _render_svg_bytes(svg, size=size)
+    pix = _render_svg_bytes(svg, size=size)
+    _PIXMAP_CACHE[key] = pix
+    return pix
 
 
 def svg_icon(name: str, color: str = "#334155", size: int = 22) -> QIcon:
@@ -210,8 +229,64 @@ def svg_icon(name: str, color: str = "#334155", size: int = 22) -> QIcon:
 
 
 def make_brand_pixmap(size: int = 44) -> QPixmap:
-    return _render_svg_bytes(_BRAND_SVG, size=size)
+    key = ("__brand__", "", size)
+    cached = _PIXMAP_CACHE.get(key)
+    if cached is not None and not cached.isNull():
+        return cached
+    pix = _render_svg_bytes(_BRAND_SVG, size=size)
+    _PIXMAP_CACHE[key] = pix
+    return pix
 
 
 def make_brand_icon(size: int = 64) -> QIcon:
     return QIcon(make_brand_pixmap(size=size))
+
+
+def make_avatar_pixmap(text: str, size: int = 30) -> QPixmap:
+    """인스타그램 계정 이니셜용 원형 그라데이션 아바타 픽스맵(캐시 적용)."""
+    initial = (text or "O").lstrip("@")[:1].upper() or "O"
+    key = ("__avatar__", initial, size)
+    cached = _PIXMAP_CACHE.get(key)
+    if cached is not None and not cached.isNull():
+        return cached
+
+    # 이니셜 해시 기반 부드러운 그라데이션 팔레트
+    palettes = [
+        ("#6366f1", "#ec4899"),
+        ("#0ea5e9", "#6366f1"),
+        ("#f59e0b", "#ef4444"),
+        ("#10b981", "#0ea5e9"),
+        ("#8b5cf6", "#ec4899"),
+    ]
+    c1, c2 = palettes[ord(initial) % len(palettes)]
+    dpr = 2
+    px = max(16, size * dpr)
+    pix = QPixmap(px, px)
+    pix.fill(QColor(0, 0, 0, 0))
+
+    from PySide6.QtGui import QFont, QLinearGradient
+
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    grad = QLinearGradient(0, 0, px, px)
+    grad.setColorAt(0.0, QColor(c1))
+    grad.setColorAt(1.0, QColor(c2))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(grad)
+    painter.drawEllipse(0, 0, px, px)
+
+    font = QFont()
+    font.setPixelSize(int(px * 0.48))
+    font.setBold(True)
+    painter.setFont(font)
+    painter.setPen(QColor("#ffffff"))
+    painter.drawText(0, 0, px, px, Qt.AlignmentFlag.AlignCenter, initial)
+    painter.end()
+
+    pix.setDevicePixelRatio(float(dpr))
+    _PIXMAP_CACHE[key] = pix
+    return pix
+
+
+def make_avatar_icon(text: str, size: int = 24) -> QIcon:
+    return QIcon(make_avatar_pixmap(text=text, size=size))
