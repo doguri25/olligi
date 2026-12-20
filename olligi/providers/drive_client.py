@@ -13,6 +13,33 @@ from olligi.providers.base import ProviderUnavailableError
 
 DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
+OAUTH_TIMEOUT_SECONDS = 300
+
+
+def parse_client_config(text: str) -> str | None:
+    """Google Cloud에서 받은 '데스크톱 앱' OAuth 클라이언트 JSON이면 그대로 돌려주고, 아니면 None."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    info = data.get("installed") if isinstance(data, dict) else None
+    if not isinstance(info, dict) or not info.get("client_id") or not info.get("client_secret"):
+        return None
+    return json.dumps(data)
+
+
+def find_client_secret_json(dirs: list[Path] | None = None) -> Path | None:
+    """다운로드 폴더에서 가장 최근에 받은 데스크톱 OAuth 클라이언트 JSON(client_secret*.json)을 찾는다."""
+    if dirs is None:
+        dirs = [Path.home() / "Downloads"]
+    found = [p for d in dirs if d.is_dir() for p in d.glob("client_secret*.json") if p.is_file()]
+    for path in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            if parse_client_config(path.read_text(encoding="utf-8-sig")):
+                return path
+        except (OSError, UnicodeDecodeError):
+            continue
+    return None
 
 
 class GoogleDriveClient:
@@ -46,13 +73,20 @@ class GoogleDriveClient:
         self._service = build("drive", "v3", credentials=creds, cache_discovery=False)
         return self._service
 
-    def run_oauth_login(self, client_config_json: str) -> str:
+    def run_oauth_login(self, client_config_json: str, timeout_seconds: int | None = OAUTH_TIMEOUT_SECONDS) -> str:
         """로컬 브라우저 OAuth Desktop 인증을 수행하고 token JSON 문자열을 반환한다."""
         from google_auth_oauthlib.flow import InstalledAppFlow
 
         client_info = json.loads(client_config_json)
         flow = InstalledAppFlow.from_client_config(client_info, DRIVE_SCOPES)
-        creds = flow.run_local_server(port=0, open_browser=True)
+        creds = flow.run_local_server(
+            port=0,
+            open_browser=True,
+            timeout_seconds=timeout_seconds,
+            # 거부(access_denied) 응답에도 같은 문구가 표시되므로 결과는 앱에서 안내한다
+            success_message="인증 응답을 받았습니다. 올리기도우미로 돌아가 결과를 확인하세요. 이 창은 닫아도 됩니다.",
+            prompt="consent",  # 다시 연결해도 refresh token을 항상 받도록
+        )
         self.client_config_json = client_config_json
         self.token_json = creds.to_json()
         self._service = None

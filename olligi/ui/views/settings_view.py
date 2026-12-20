@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import QSize, QThread, QTime, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QThread, QTime, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -19,6 +22,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -42,10 +46,13 @@ from olligi.core.links import (
     META_TOKEN_DEBUGGER_URL,
 )
 from olligi.core.models import BatchLimitMode, ChromeMode, ComposeMode, HostingStrategy, QueueSort
+from olligi.providers.drive_client import GoogleDriveClient, find_client_secret_json, parse_client_config
 from olligi.storage.secrets import (
     CLAUDE_API_KEY,
     GAS_HMAC_SECRET,
     GEMINI_API_KEY,
+    GOOGLE_OAUTH_CLIENT_JSON,
+    GOOGLE_OAUTH_TOKEN_JSON,
     META_APP_ID,
     META_APP_SECRET,
     META_IG_USER_ID,
@@ -80,6 +87,46 @@ class BrowserInstallWorker(QThread):
             self.done.emit(False, str(exc))
 
 
+class DriveOAuthBridge(QObject):
+    """작업 스레드의 Drive OAuth 결과를 UI 스레드 슬롯으로 넘긴다."""
+
+    done = Signal(str, str)  # client_json, token_json
+    failed = Signal(str)
+
+
+def _drive_oauth_error_text(exc: Exception) -> str:
+    from google_auth_oauthlib.flow import WSGITimeoutError
+
+    text = str(exc) or type(exc).__name__
+    if isinstance(exc, WSGITimeoutError):
+        return "5분 안에 브라우저에서 로그인 · 허용을 마치지 않아 연결을 취소했습니다. 다시 눌러 주세요."
+    if "access_denied" in text:
+        return "Google 화면에서 허용하지 않아 연결되지 않았습니다."
+    return text
+
+
+def _run_drive_oauth(bridge: DriveOAuthBridge, client_json: str) -> None:
+    """시스템 브라우저로 Google 로그인 · 허용을 받아 Drive token JSON을 돌려준다 (최대 5분 대기)."""
+    try:
+        token_json = GoogleDriveClient().run_oauth_login(client_json)
+    except Exception as exc:
+        bridge.failed.emit(_drive_oauth_error_text(exc))
+    else:
+        bridge.done.emit(client_json, token_json)
+
+
+def _scrollable(page: QWidget) -> QScrollArea:
+    """탭 내용이 창보다 길어도 눌려 잘리지 않도록 세로 스크롤 영역으로 감싼다."""
+    sa = QScrollArea()
+    sa.setWidgetResizable(True)
+    sa.setFrameShape(QFrame.Shape.NoFrame)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    sa.setWidget(page)
+    page.ensurePolished()
+    sa.setMinimumWidth(page.minimumSizeHint().width() + sa.verticalScrollBar().sizeHint().width())
+    return sa
+
+
 class SettingsView(QWidget):
     settings_saved = Signal()
     theme_changed = Signal(str)
@@ -110,19 +157,16 @@ class SettingsView(QWidget):
         root.addLayout(top)
 
         tabs = QTabWidget()
-        tabs.addTab(self._build_accounts_tab(), "계정 관리 (다중)")
-        tabs.addTab(self._build_schedule_tab(), "업로드 시간 · 큐")
-        tabs.addTab(self._build_media_tab(), "게시물 · 템플릿")
-        tabs.addTab(self._build_ai_tab(), "AI · 캡션")
-        tabs.addTab(self._build_drive_tab(), "Google Drive")
-        tabs.addTab(self._build_integration_tab(), "브라우저 · Meta · GAS · 테마")
-        tabs.addTab(self._build_about_tab(), "정보 · 업데이트")
+        tabs.addTab(_scrollable(self._build_accounts_tab()), "계정 관리 (다중)")
+        tabs.addTab(_scrollable(self._build_schedule_tab()), "업로드 시간 · 큐")
+        tabs.addTab(_scrollable(self._build_media_tab()), "게시물 · 템플릿")
+        tabs.addTab(_scrollable(self._build_ai_tab()), "AI · 캡션")
+        tabs.addTab(_scrollable(self._build_drive_tab()), "Google Drive")
+        tabs.addTab(_scrollable(self._build_integration_tab()), "브라우저 · Meta · GAS · 테마")
+        tabs.addTab(_scrollable(self._build_about_tab()), "정보 · 업데이트")
         root.addWidget(tabs, 1)
 
     def _build_about_tab(self) -> QWidget:
-        from PySide6.QtCore import Qt
-        from PySide6.QtWidgets import QFrame
-
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setSpacing(14)
@@ -211,10 +255,15 @@ class SettingsView(QWidget):
         top.addWidget(self.btn_add_acc)
         lay.addLayout(top)
 
+        list_title = QLabel("계정 목록")
+        list_title.setObjectName("SectionTitle")
+        lay.addWidget(list_title)
         self.acc_table = QTableWidget(0, 6)
         self.acc_table.setAlternatingRowColors(True)
         self.acc_table.verticalHeader().setDefaultSectionSize(42)
+        self.acc_table.setMinimumHeight(200)
         self.acc_table.setHorizontalHeaderLabels(["@계정명", "IG User ID", "연결 페이지", "전용 드라이브 폴더", "토큰", "상태"])
+        self.acc_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.acc_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.acc_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.acc_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -233,6 +282,9 @@ class SettingsView(QWidget):
         act_row.addStretch()
         lay.addLayout(act_row)
 
+        form_title = QLabel("선택 계정 개별 설정 (별칭 · 폴더 · 워터마크 · 톤)")
+        form_title.setObjectName("SectionTitle")
+        lay.addWidget(form_title)
         form = QFormLayout()
         self.ed_acc_label = QLineEdit()
         self.ed_acc_label.setPlaceholderText("표시 별칭 (예: 브랜드계정, 서브계정)")
@@ -569,7 +621,111 @@ class SettingsView(QWidget):
         f.addRow("보류(무시) 접미사", self.ed_ignore_suffix)
         f.addRow("", self.chk_fail_suffix)
         f.addRow("", self.chk_backup_rendered)
+
+        oauth_row = QWidget()
+        orl = QHBoxLayout(oauth_row)
+        orl.setContentsMargins(0, 0, 0, 0)
+        self.lbl_drive_status = QLabel()
+        self.lbl_drive_status.setWordWrap(True)
+        self.btn_drive_connect = QPushButton("  Google Drive 연결")
+        self.btn_drive_connect.setObjectName("PrimaryBtn")
+        self.btn_drive_connect.setIcon(svg_icon("key", "#ffffff", 17))
+        self.btn_drive_connect.setIconSize(QSize(17, 17))
+        self.btn_drive_connect.setToolTip(
+            "다운로드 폴더에서 가장 최근의 client_secret*.json(데스크톱 앱 OAuth 클라이언트)을 자동으로 찾아 "
+            "브라우저에서 Google 로그인 · 허용 후 토큰을 Keyring에 저장합니다."
+        )
+        self.btn_drive_connect.clicked.connect(lambda: self.connect_drive())
+        self.btn_drive_pick = QPushButton("JSON 파일 선택…")
+        self.btn_drive_pick.setObjectName("SecondaryBtn")
+        self.btn_drive_pick.clicked.connect(self._pick_drive_client_json)
+        btn_disconnect = QPushButton("연결 해제")
+        btn_disconnect.setObjectName("SecondaryBtn")
+        btn_disconnect.clicked.connect(self.disconnect_drive)
+        orl.addWidget(self.lbl_drive_status)
+        orl.addStretch()
+        orl.addWidget(self.btn_drive_connect)
+        orl.addWidget(self.btn_drive_pick)
+        orl.addWidget(btn_disconnect)
+        f.insertRow(0, "Google Drive OAuth", oauth_row)
+        self._drive_busy = False
+        self._drive_thread: threading.Thread | None = None
+        self._drive_bridge = DriveOAuthBridge()
+        self._drive_bridge.done.connect(self._on_drive_connected)
+        self._drive_bridge.failed.connect(self._on_drive_failed)
+        self._refresh_drive_status()
         return w
+
+    def _refresh_drive_status(self, text: str = "") -> None:
+        if not text:
+            text = "연결됨" if self.ctx.secrets.has(GOOGLE_OAUTH_TOKEN_JSON) else "미연결"
+        self.lbl_drive_status.setText(text)
+
+    def _pick_drive_client_json(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Google OAuth 클라이언트 JSON 선택", str(Path.home() / "Downloads"), "JSON (*.json)"
+        )
+        if path:
+            self.connect_drive(Path(path))
+
+    def connect_drive(self, client_path: Path | None = None) -> bool:
+        """클라이언트 JSON(선택 파일 > 다운로드 폴더 최신 파일 > Keyring)으로 Drive OAuth를 시작한다."""
+        if self._drive_busy:
+            return False
+        path = client_path or find_client_secret_json()
+        client_json = None if path else self.ctx.secrets.get(GOOGLE_OAUTH_CLIENT_JSON)
+        if path is None and not client_json:
+            QMessageBox.information(
+                self,
+                "OAuth 클라이언트 JSON 필요",
+                "다운로드 폴더에서 client_secret*.json 파일을 찾지 못했습니다.\n"
+                "Google Cloud 콘솔 → Google 인증 플랫폼 → 클라이언트에서 '데스크톱 앱' 클라이언트를 만들고 "
+                "JSON을 다운로드한 뒤 다시 누르거나 'JSON 파일 선택…'으로 지정해 주세요.",
+            )
+            return False
+        if path is not None:
+            try:
+                client_json = parse_client_config(path.read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeDecodeError) as exc:
+                QMessageBox.warning(self, "파일 읽기 실패", str(exc))
+                return False
+            if not client_json:
+                QMessageBox.warning(
+                    self, "지원하지 않는 JSON", f"{path.name}\n'데스크톱 앱' 유형 OAuth 클라이언트 JSON이 아닙니다."
+                )
+                return False
+        self._set_drive_busy(True)
+        self._refresh_drive_status("브라우저 로그인 대기 중… (최대 5분)")
+        # 로그인 대기 중 앱을 종료해도 강제 종료(QThread 파괴)되지 않도록 데몬 스레드에서 기다린다
+        self._drive_thread = threading.Thread(
+            target=_run_drive_oauth, args=(self._drive_bridge, client_json), daemon=True
+        )
+        self._drive_thread.start()
+        return True
+
+    def _set_drive_busy(self, busy: bool) -> None:
+        self._drive_busy = busy
+        self.btn_drive_connect.setEnabled(not busy)
+        self.btn_drive_pick.setEnabled(not busy)
+
+    def _on_drive_connected(self, client_json: str, token_json: str) -> None:
+        self._set_drive_busy(False)
+        self.ctx.secrets.set(GOOGLE_OAUTH_CLIENT_JSON, client_json)
+        self.ctx.secrets.set(GOOGLE_OAUTH_TOKEN_JSON, token_json)
+        self.ctx.reset_drive_client()
+        self._refresh_drive_status()
+        self.settings_saved.emit()
+
+    def _on_drive_failed(self, msg: str) -> None:
+        self._set_drive_busy(False)
+        self._refresh_drive_status()
+        QMessageBox.warning(self, "Google Drive 연결 실패", msg)
+
+    def disconnect_drive(self) -> None:
+        self.ctx.secrets.delete(GOOGLE_OAUTH_TOKEN_JSON)
+        self.ctx.reset_drive_client()
+        self._refresh_drive_status()
+        self.settings_saved.emit()
 
     def _build_integration_tab(self) -> QWidget:
         w = QWidget()

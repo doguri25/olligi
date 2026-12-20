@@ -105,9 +105,10 @@ if system == "Darwin":
         info_plist={
             "CFBundleName": "올리기도우미",
             "CFBundleDisplayName": "올리기도우미",
-            "CFBundleShortVersionString": "1.5.0",
-            "CFBundleVersion": "1.5.0",
+            "CFBundleShortVersionString": "1.5.1",
+            "CFBundleVersion": "1.5.1",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "12.0",
+            "NSDownloadsFolderUsageDescription": "Google Drive 연결에 필요한 OAuth 클라이언트 JSON(client_secret*.json)을 다운로드 폴더에서 찾습니다.",
         },
     )

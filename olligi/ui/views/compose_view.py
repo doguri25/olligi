@@ -7,7 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import QDate, QSize, Qt, QTime, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QPixmap
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QPixmap, QShowEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -48,6 +48,26 @@ from olligi.providers.ai_orchestrator import create_builtin_minimal_frame
 from olligi.ui.icons import svg_icon, svg_pixmap, theme_icon_color
 from olligi.ui.styles import apply_elevation
 from olligi.ui.widgets.account_picker import MacAccountPicker
+from olligi.ui.widgets.flow_layout import FlowLayout
+
+_PREVIEW_PLACEHOLDER = "사진을 추가하면 인스타그램\n피드 미리보기가 표시됩니다."
+
+
+_TYPE_LABELS = {"IMAGE": "사진", "CAROUSEL": "여러 장", "REELS": "릴스"}
+_STATUS_LABELS = {"DRAFT": "임시", "SCHEDULED": "예약", "PUBLISHING": "게시 중", "COMPLETED": "완료", "FAILED": "실패", "CANCELLED": "취소"}
+
+
+def _labeled(text: str, widget: QWidget) -> QWidget:
+    """줄바꿈 배치에서 라벨과 입력칸이 떨어지지 않도록 한 덩어리로 묶는다."""
+    box = QWidget()
+    box.setObjectName("LabeledField")
+    box.setStyleSheet("#LabeledField { background: transparent; }")
+    lay = QHBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(6)
+    lay.addWidget(QLabel(text))
+    lay.addWidget(widget)
+    return box
 
 
 class PhotoDropList(QListWidget):
@@ -63,6 +83,7 @@ class PhotoDropList(QListWidget):
         self.setMinimumHeight(132)
         self.setMaximumHeight(190)
         self.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
@@ -116,6 +137,7 @@ class ComposeView(QWidget):
         title.setObjectName("PageTitle")
         sub = QLabel("Google Drive 없이도 앱에서 사진과 글을 직접 올리고 원하는 날짜·시간에 예약할 수 있습니다.")
         sub.setObjectName("MutedText")
+        sub.setWordWrap(True)
         tbox.addWidget(title)
         tbox.addWidget(sub)
         header.addLayout(tbox)
@@ -127,10 +149,13 @@ class ComposeView(QWidget):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setHandleWidth(12)
+        splitter.setChildrenCollapsible(False)
 
         # 좌측 작성 패널 (스크롤 가능)
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.left_scroll = left_scroll
         left_container = QWidget()
         left_lay = QVBoxLayout(left_container)
         left_lay.setContentsMargins(0, 0, 6, 0)
@@ -151,8 +176,7 @@ class ComposeView(QWidget):
         self.drop_list.files_dropped.connect(self.add_media_files)
         mc_lay.addWidget(self.drop_list)
 
-        m_btns = QHBoxLayout()
-        m_btns.setSpacing(8)
+        m_btns = FlowLayout()
         self.btn_add = QPushButton("  파일 선택")
         self.btn_add.setObjectName("SecondaryBtn")
         self.btn_add.setIconSize(QSize(18, 18))
@@ -174,7 +198,6 @@ class ComposeView(QWidget):
         self.btn_clr.clicked.connect(self.clear_media)
         for b in (self.btn_add, self.btn_up, self.btn_dn, self.btn_rm, self.btn_clr):
             m_btns.addWidget(b)
-        m_btns.addStretch()
         mc_lay.addLayout(m_btns)
         left_lay.addWidget(media_card)
 
@@ -203,7 +226,7 @@ class ComposeView(QWidget):
         self.ed_title.textChanged.connect(self._refresh_caption_preview)
         tc_lay.addWidget(self.ed_title)
 
-        opt_row = QHBoxLayout()
+        opt_row = FlowLayout()
         self.cb_account = MacAccountPicker(
             compact=True,
             show_add_action=False,
@@ -226,14 +249,13 @@ class ComposeView(QWidget):
         btn_tpl.clicked.connect(self._pick_template)
         self.lbl_tpl = QLabel("기본 자동 템플릿")
         self.lbl_tpl.setObjectName("MutedText")
+        self.lbl_tpl.setMinimumWidth(1)  # 긴 파일명이 최소 폭을 늘려 가로로 잘리지 않게 (전체 이름은 툴팁)
 
-        opt_row.addWidget(QLabel("계정"))
-        opt_row.addWidget(self.cb_account)
+        opt_row.addWidget(_labeled("계정", self.cb_account))
         opt_row.addWidget(self.cb_mode)
         opt_row.addWidget(self.cb_aspect)
         opt_row.addWidget(btn_tpl)
         opt_row.addWidget(self.lbl_tpl)
-        opt_row.addStretch()
         tc_lay.addLayout(opt_row)
 
         self.ed_caption = QPlainTextEdit()
@@ -258,7 +280,7 @@ class ComposeView(QWidget):
         sc_title.setObjectName("SectionTitle")
         sc_lay.addWidget(sc_title)
 
-        dt_row = QHBoxLayout()
+        dt_row = FlowLayout()
         self.date_edit = QDateEdit(QDate.currentDate())
         self.date_edit.setCalendarPopup(True)
         self.date_edit.setDisplayFormat("yyyy-MM-dd")
@@ -266,15 +288,12 @@ class ComposeView(QWidget):
         self.time_edit.setDisplayFormat("HH:mm")
         self.chk_sync_drive = QCheckBox("완료 시 Google Drive 대기열에 '_완료' 백업")
         self.chk_sync_drive.setChecked(True)
-        dt_row.addWidget(QLabel("날짜"))
-        dt_row.addWidget(self.date_edit)
-        dt_row.addWidget(QLabel("시각"))
-        dt_row.addWidget(self.time_edit)
-        dt_row.addStretch()
+        dt_row.addWidget(_labeled("날짜", self.date_edit))
+        dt_row.addWidget(_labeled("시각", self.time_edit))
         dt_row.addWidget(self.chk_sync_drive)
         sc_lay.addLayout(dt_row)
 
-        preset_row = QHBoxLayout()
+        preset_row = FlowLayout()
         for label, handler in [
             ("+10분 뒤", lambda: self._set_offset_minutes(10)),
             ("오늘 12:00", lambda: self._set_today_hhmm(12, 0)),
@@ -286,11 +305,9 @@ class ComposeView(QWidget):
             b.setObjectName("ChipBtn")
             b.clicked.connect(handler)
             preset_row.addWidget(b)
-        preset_row.addStretch()
         sc_lay.addLayout(preset_row)
 
-        action_row = QHBoxLayout()
-        action_row.setSpacing(10)
+        action_row = FlowLayout(spacing=10)
         self.btn_preview = QPushButton("  미리보기 합성")
         self.btn_preview.setObjectName("SecondaryBtn")
         self.btn_preview.setIconSize(QSize(18, 18))
@@ -304,7 +321,6 @@ class ComposeView(QWidget):
         self.btn_now.setIconSize(QSize(18, 18))
         self.btn_now.clicked.connect(lambda: self._submit(publish_now=True))
         action_row.addWidget(self.btn_preview)
-        action_row.addStretch()
         action_row.addWidget(self.btn_now)
         action_row.addWidget(self.btn_schedule)
         sc_lay.addLayout(action_row)
@@ -339,13 +355,16 @@ class ComposeView(QWidget):
         self.lbl_insta_user.setStyleSheet("font-weight:700;")
         self.lbl_insta_meta = QLabel("미리보기")
         self.lbl_insta_meta.setObjectName("MutedText")
+        # 긴 계정명 · 동영상 파일명이 오른쪽 영역 최소 폭을 늘려 잘리지 않게 (전체 텍스트는 툴팁)
+        self.lbl_insta_user.setMinimumWidth(1)
+        self.lbl_insta_meta.setMinimumWidth(1)
         in_head.addWidget(avatar)
         in_head.addWidget(self.lbl_insta_user)
         in_head.addStretch()
         in_head.addWidget(self.lbl_insta_meta)
         in_lay.addLayout(in_head)
 
-        self.preview_img = QLabel("사진을 추가하면 인스타그램\n피드 미리보기가 표시됩니다.")
+        self.preview_img = QLabel(_PREVIEW_PLACEHOLDER)
         self.preview_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_img.setMinimumSize(290, 290)
         self.preview_img.setMaximumHeight(340)
@@ -392,7 +411,12 @@ class ComposeView(QWidget):
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setDefaultSectionSize(40)
         self.table.setHorizontalHeaderLabels(["예약 시각", "제목", "유형", "상태"])
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr = self.table.horizontalHeader()
+        for col in (0, 2, 3):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setMinimumHeight(170)
@@ -411,13 +435,30 @@ class ComposeView(QWidget):
         lc_lay.addLayout(tb_btns)
         right_lay.addWidget(list_card, 1)
 
-        splitter.addWidget(right)
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_scroll.setWidget(right)
+        self.right_scroll = right_scroll
+        splitter.addWidget(right_scroll)
         splitter.setSizes([600, 420])
         root.addWidget(splitter, 1)
 
         self._set_default_next_slot()
         self.refresh_icons(ctx.config.ui.theme)
         self.refresh()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._fit_scroll_min_widths()
+
+    def _fit_scroll_min_widths(self) -> None:
+        """가로 스크롤을 끈 영역이 내용보다 좁아져 잘리지 않도록 분할창 최소 폭을 내용에 맞춘다."""
+        for sa in (self.left_scroll, self.right_scroll):
+            inner = sa.widget()
+            inner.ensurePolished()
+            sa.setMinimumWidth(inner.minimumSizeHint().width() + sa.verticalScrollBar().sizeHint().width() + 2 * sa.frameWidth())
 
     def refresh_icons(self, theme: str = "light") -> None:
         fg = theme_icon_color(theme, "default")
@@ -472,8 +513,7 @@ class ComposeView(QWidget):
             if p not in self._media_paths:
                 self._media_paths.append(p)
         self._rebuild_media_list()
-        if self._media_paths:
-            self.update_preview()
+        self.update_preview()
 
     def _pick_media(self) -> None:
         flt = "미디어 (*.jpg *.jpeg *.png *.webp *.heic *.mp4 *.mov)"
@@ -486,6 +526,7 @@ class ComposeView(QWidget):
         if path:
             self._template_path = Path(path)
             self.lbl_tpl.setText(self._template_path.name)
+            self.lbl_tpl.setToolTip(str(self._template_path))
             self.update_preview()
 
     def _move_selected(self, delta: int) -> None:
@@ -498,18 +539,19 @@ class ComposeView(QWidget):
         self._media_paths[row], self._media_paths[target] = self._media_paths[target], self._media_paths[row]
         self._rebuild_media_list()
         self.drop_list.setCurrentRow(target)
+        self.update_preview()
 
     def _remove_selected(self) -> None:
         row = self.drop_list.currentRow()
         if 0 <= row < len(self._media_paths):
             self._media_paths.pop(row)
             self._rebuild_media_list()
+            self.update_preview()
 
     def clear_media(self) -> None:
         self._media_paths.clear()
         self._rebuild_media_list()
-        self.preview_img.clear()
-        self.preview_img.setText("사진을 추가하면 인스타그램\n피드 미리보기가 표시됩니다.")
+        self.update_preview()
 
     def _rebuild_media_list(self) -> None:
         self.drop_list.clear()
@@ -538,6 +580,7 @@ class ComposeView(QWidget):
         shown = cap[:140] + ("…" if len(cap) > 140 else "")
         user = self._selected_account_username()
         self.lbl_insta_user.setText(f"@{user}")
+        self.lbl_insta_user.setToolTip(f"@{user}")
         self.lbl_preview_cap.setText(f"<b>@{user}</b> {shown}")
 
     def _request_ai_caption(self) -> None:
@@ -550,12 +593,19 @@ class ComposeView(QWidget):
 
     def update_preview(self) -> None:
         imgs = [p for p in self._media_paths if p.suffix.lower() in IMAGE_EXTENSIONS]
+        self.preview_img.setToolTip("")
+        self.lbl_insta_meta.setToolTip("")
         if not imgs:
             vids = [p for p in self._media_paths if p.suffix.lower() in VIDEO_EXTENSIONS]
             if vids:
                 self.preview_img.setPixmap(svg_pixmap("video", "#6366f1", 48))
                 self.preview_img.setToolTip(f"릴스 동영상: {vids[0].name}")
                 self.lbl_insta_meta.setText(f"REELS · {vids[0].name}")
+                self.lbl_insta_meta.setToolTip(vids[0].name)
+            else:
+                self.preview_img.clear()
+                self.preview_img.setText(_PREVIEW_PLACEHOLDER)
+                self.lbl_insta_meta.setText("미리보기")
             return
 
         out_dir = get_work_dir() / "_compose_preview"
@@ -681,11 +731,16 @@ class ComposeView(QWidget):
         self.table.setRowCount(len(self._scheduled_rows))
         for r, row in enumerate(self._scheduled_rows):
             when = str(row.get("scheduled_at") or "")[:16].replace("T", " ")
+            if when[:4] == str(datetime.now().year):
+                when = when[5:]  # 좁은 목록에서 제목 칸을 넓히려고 올해 연도는 생략
             acc = self.ctx.config.get_account(str(row.get("account_id") or "default"))
             title_cell = f"@{acc.username} · {row.get('title', '')}" if acc else row.get("title", "")
-            vals = [when, title_cell, row.get("media_type", ""), row.get("status", "")]
+            mtype, status = str(row.get("media_type", "")), str(row.get("status", ""))
+            vals = [when, title_cell, _TYPE_LABELS.get(mtype, mtype), _STATUS_LABELS.get(status, status)]
             for c, v in enumerate(vals):
-                self.table.setItem(r, c, QTableWidgetItem(str(v)))
+                cell = QTableWidgetItem(str(v))
+                cell.setToolTip(str(v))
+                self.table.setItem(r, c, cell)
 
     def _publish_selected(self) -> None:
         rows = self.table.selectionModel().selectedRows()

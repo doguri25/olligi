@@ -83,6 +83,10 @@ class AppContext:
             )
         return self._drive_client
 
+    def reset_drive_client(self) -> None:
+        """Keyring의 Drive OAuth 값이 바뀐 뒤 다음 접근 때 새로 읽게 한다."""
+        self._drive_client = None
+
     @property
     def scheduler(self) -> CronManager:
         if self._scheduler is None:
