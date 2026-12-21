@@ -1,6 +1,6 @@
 [project]
 name = "olligi"
-version = "1.5.1"
+version = "1.5.2"
 description = "올리기도우미 — Google Drive 기반 인스타그램 자동 작성 및 예약 업로드 데스크톱 앱"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -8,7 +8,7 @@ license = { text = "MIT" }
 authors = [{ name = "doguri25" }]
 dependencies = [
     "PySide6>=6.7,<6.10",
-    "playwright>=1.49",
+    "playwright>=1.66.1",
     "Pillow>=10.4",
     "pillow-heif>=0.18",
     "pydantic>=2.9",

@@ -239,7 +239,10 @@ class _FakeDriver:
     def __init__(self, page: _FakeMetaPage) -> None:
         self.page = page
 
-    def run_with_page(self, url, callback, timeout_ms=0):
+    def is_real_chrome_mode(self) -> bool:
+        return True
+
+    def run_with_page(self, url, callback, timeout_ms=0, cancel_event=None):
         return callback(self.page)
 
 
@@ -251,10 +254,13 @@ def test_auto_collect_meta_credentials_drives_chrome(monkeypatch):
     from olligi.providers.base import ProviderUnavailableError
 
     assistant = MetaSetupAssistant(ChromeManager(ChromeConfig(headless_for_web_ai=True)))
-    # 기본(내장) 설정이어도 자동 조작은 보이는 시스템 Google Chrome(전용 프로필)로 실행
+    # 기본(내장) 설정이어도 자동 조작은 사용자가 쓰는 Google Chrome 그대로(기존 로그인) 실행
     auto = assistant._automation_chrome(use_builtin=False)
-    assert auto.config.mode == ChromeMode.DEDICATED_PROFILE and auto.config.headless_for_web_ai is False
+    assert auto.config.mode == ChromeMode.REAL_CHROME and auto.config.headless_for_web_ai is False
     assert assistant._automation_chrome(use_builtin=True).config.mode == ChromeMode.BUILTIN_CHROMIUM
+    for mode in (ChromeMode.DEDICATED_PROFILE, ChromeMode.ATTACH_PORT):  # 설정과 무관하게 '내 Chrome 그대로'
+        other = MetaSetupAssistant(ChromeManager(ChromeConfig(mode=mode)))
+        assert other._automation_chrome(use_builtin=False).config.mode == ChromeMode.REAL_CHROME
 
     page = _FakeMetaPage(logged_in=False)
     monkeypatch.setattr(assistant, "_automation_chrome", lambda use_builtin: _FakeDriver(page))

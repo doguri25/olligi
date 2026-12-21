@@ -61,6 +61,7 @@ class SetupWizard(QWizard):
         info.setWordWrap(True)
         self.cb_mode = QComboBox()
         self.cb_mode.addItem("내장 브라우저 (Playwright Chromium · 권장)", ChromeMode.BUILTIN_CHROMIUM.value)
+        self.cb_mode.addItem("내 Google Chrome 그대로 (원격 디버깅 · 연결마다 '허용' 필요)", ChromeMode.REAL_CHROME.value)
         self.cb_mode.addItem("외장 Google Chrome (전용 프로필)", ChromeMode.DEDICATED_PROFILE.value)
         self.cb_mode.addItem("외장 Google Chrome (디버깅 포트 연결)", ChromeMode.ATTACH_PORT.value)
         self.cb_mode.setCurrentIndex(max(0, self.cb_mode.findData(self.ctx.config.chrome.mode.value)))
@@ -71,7 +72,7 @@ class SetupWizard(QWizard):
         btn_install.clicked.connect(self._install_builtin)
         btn_open = QPushButton("선택한 브라우저 열어 로그인")
         btn_open.setObjectName("PrimaryBtn")
-        btn_open.clicked.connect(lambda: self._safe_open("https://gemini.google.com/app"))
+        btn_open.clicked.connect(self._open_engine_login)
         btn_launcher = QPushButton("외장 디버깅 런처 생성")
         btn_launcher.setObjectName("SecondaryBtn")
         btn_launcher.clicked.connect(self._create_launcher)
@@ -187,13 +188,19 @@ class SetupWizard(QWizard):
         except Exception as exc:
             QMessageBox.warning(self, "설치 실패", str(exc))
 
-    def _safe_open(self, url: str) -> None:
+    def _open_engine_login(self) -> None:
+        """고른 엔진(내장 · 전용 프로필 · 내 Chrome)에 Gemini 로그인을 해 둔다 — 웹 AI 캡션이 그 브라우저를 쓴다."""
         self.ctx.config.chrome.mode = ChromeMode(self.cb_mode.currentData())
         self.ctx.chrome.config = self.ctx.config.chrome
         try:
-            self.ctx.chrome.open_url(url)
+            self.ctx.chrome.open_url("https://gemini.google.com/app")
         except Exception as exc:
             QMessageBox.warning(self, "브라우저 연결 안내", str(exc))
+
+    def _safe_open(self, url: str) -> None:
+        # 안내 페이지는 사용자가 쓰는 Chrome(기존 로그인)에 연다
+        if not self.ctx.chrome.open_in_real_chrome(url):
+            QMessageBox.warning(self, "브라우저 연결 안내", f"Chrome을 열지 못했습니다. 이 주소를 직접 열어 주세요:\n{url}")
 
     def _create_launcher(self) -> None:
         path = self.ctx.chrome.create_debug_launcher_script()

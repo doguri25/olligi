@@ -107,20 +107,20 @@ class MetaSetupAssistant:
 
     def open_apps_console(self) -> None:
         url = self.selectors.get("apps_url", "https://developers.facebook.com/apps/")
-        self.chrome.open_url(url)
+        self.chrome.open_in_real_chrome(url)
 
     def open_graph_explorer(self) -> None:
         url = self.selectors.get("explorer_url", "https://developers.facebook.com/tools/explorer/")
-        self.chrome.open_url(url)
+        self.chrome.open_in_real_chrome(url)
 
     # ── Chrome 직접 조작: App ID · App Secret · 액세스 토큰 한 번에 가져오기 ──────────────
     def _automation_chrome(self, use_builtin: bool) -> ChromeManager:
-        """자동 조작용 브라우저: 기본은 시스템 Google Chrome(앱 전용 프로필 · 로그인 유지), 창은 항상 보이게."""
+        """자동 조작용 브라우저: 기본은 사용자가 쓰는 Google Chrome 그대로(기존 로그인), 창은 항상 보이게."""
         cfg = self.chrome.config.model_copy(update={"headless_for_web_ai": False})
         if use_builtin:
             cfg.mode = ChromeMode.BUILTIN_CHROMIUM
-        elif cfg.mode == ChromeMode.BUILTIN_CHROMIUM:
-            cfg.mode = ChromeMode.DEDICATED_PROFILE
+        else:
+            cfg.mode = ChromeMode.REAL_CHROME
         return ChromeManager(cfg)
 
     @staticmethod
@@ -335,7 +335,13 @@ class MetaSetupAssistant:
                 _tick(page)
             return {"access_token": tok, "app_id": app_id, "app_secret": app_secret, "source": "chrome_automation"}
 
-        return self._automation_chrome(use_builtin).run_with_page("about:blank", _drive, timeout_ms=45_000)
+        driver = self._automation_chrome(use_builtin)
+        if driver.is_real_chrome_mode():
+            _emit(
+                "사용 중인 Chrome에 연결 중… Chrome이 묻는 '허용'을 눌러 주세요 "
+                "(원격 디버깅이 꺼져 있으면 주소창에 chrome://inspect/#remote-debugging 입력 후 켜기)"
+            )
+        return driver.run_with_page("about:blank", _drive, timeout_ms=45_000, cancel_event=cancel_event)
 
     @staticmethod
     def _scan_page_inputs(page: Any) -> str | None:
@@ -393,7 +399,9 @@ class MetaSetupAssistant:
 
                 _emit("연결된 Google Chrome(CDP)에서 Explorer 탭 확인 중…")
                 with sync_playwright() as pw:
-                    browser = pw.chromium.connect_over_cdp(self.chrome.cdp_url)
+                    browser = self.chrome.connect(pw)
+                    if cancel_event and cancel_event.is_set():
+                        raise ProviderUnavailableError("브라우저 토큰 감지가 취소되었습니다.")
                     context = browser.contexts[0] if browser.contexts else browser.new_context()
                     page = None
                     for existing in context.pages:

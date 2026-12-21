@@ -734,6 +734,7 @@ class SettingsView(QWidget):
         # 브라우저 내장/외장 선택
         self.cb_chrome_mode = QComboBox()
         self.cb_chrome_mode.addItem("내장 브라우저 (Playwright Chromium · 권장)", ChromeMode.BUILTIN_CHROMIUM.value)
+        self.cb_chrome_mode.addItem("내 Google Chrome 그대로 (원격 디버깅 · 연결마다 '허용' 필요)", ChromeMode.REAL_CHROME.value)
         self.cb_chrome_mode.addItem("외장 Google Chrome (전용 프로필)", ChromeMode.DEDICATED_PROFILE.value)
         self.cb_chrome_mode.addItem("외장 Google Chrome (기존 디버깅 포트)", ChromeMode.ATTACH_PORT.value)
         self.cb_chrome_mode.setCurrentIndex(

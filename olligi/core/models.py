@@ -62,6 +62,7 @@ class ChromeMode(StrEnum):
     BUILTIN_CHROMIUM = "BUILTIN_CHROMIUM"
     DEDICATED_PROFILE = "DEDICATED_PROFILE"
     ATTACH_PORT = "ATTACH_PORT"
+    REAL_CHROME = "REAL_CHROME"  # 사용자가 쓰는 Chrome(기본 프로필)에 chrome://inspect 원격 디버깅으로 연결
 
 
 class DirectPostStatus(StrEnum):

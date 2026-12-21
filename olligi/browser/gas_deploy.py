@@ -27,7 +27,7 @@ class GasDeployAssistant:
 
     def open_apps_script_home(self) -> None:
         url = self.selectors.get("home_url", "https://script.google.com/home")
-        self.chrome.open_url(url)
+        self.chrome.open_in_real_chrome(url)
 
     def read_gas_bundle(self) -> dict[str, str]:
         gas_dir = get_gas_source_dir()

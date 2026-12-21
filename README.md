@@ -33,7 +33,14 @@ Google Drive 폴더에 사진과 텍스트를 올려두면 매일 **12:00 / 18:0
 7. **크로스 플랫폼 설치 패키지**
    - macOS Apple Silicon (`arm64`): `Olligi-macos-arm64.dmg`
    - Windows (`x64`): `Olligi-Setup-win-x64.exe`
-   - Debian Linux (`amd64`): `olligi_1.5.1_amd64.deb`
+   - Debian Linux (`amd64`): `olligi_1.5.2_amd64.deb`
+
+## v1.5.2 주요 업데이트
+
+- **내 Google Chrome 그대로 조작**: 계정 연결의 **Chrome 자동 가져오기**가 앱 전용(새) Chrome 프로필 대신 지금 쓰고 있는 Chrome(기존 로그인 · 탭 그대로)을 직접 조작합니다. Meta 앱 콘솔 · Graph API Explorer · script.google.com 열기 버튼도 사용 중인 Chrome에 새 탭으로 엽니다.
+  - Chrome 136부터 기본 프로필에는 디버깅 실행 옵션이 막혀 있어, Chrome 144 이상의 원격 디버깅 스위치를 씁니다. 꺼져 있으면 Chrome 주소창에 `chrome://inspect/#remote-debugging`을 입력해 켜 주세요(macOS는 앱이 이 화면을 대신 엽니다). 다 쓴 뒤 같은 화면에서 끌 수 있습니다.
+  - 앱이 연결할 때마다 Chrome이 원격 디버깅 **허용**을 묻습니다. 앱은 자기가 연 탭만 닫고, 다운로드 위치 같은 Chrome 설정은 바꾸지 않습니다. 진행 중 **진행 취소**를 누르면 허용 대기 중에도 멈춥니다.
+  - 설정 → 브라우저 엔진에 **내 Google Chrome 그대로** 항목이 추가되었습니다(연결마다 허용이 필요해 예약 작업용으로는 내장 브라우저를 권장). 내 Chrome이 원격 디버깅 포트 9222를 쓰는 중이면 앱 브라우저는 옆 포트로 자동으로 비켜 뜹니다.
 
 ## v1.5.1 주요 업데이트
 

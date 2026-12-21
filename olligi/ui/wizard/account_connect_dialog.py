@@ -347,7 +347,9 @@ class AccountConnectDialog(QDialog):
         info = QLabel(
             "버튼 하나로 앱이 Google Chrome을 직접 조작해 Meta 앱 목록 → App ID, 앱 설정 → App Secret, "
             "Graph API Explorer → 권한 추가 · 액세스 토큰 생성까지 진행하고 값을 자동으로 넣습니다.\n"
-            "로그인 · 비밀번호 재확인 · 권한 승인 팝업만 Chrome 창에서 직접 눌러 주세요 (앱 전용 Chrome 프로필이라 로그인은 최초 1회)."
+            "지금 쓰는 Chrome을 그대로(기존 로그인 유지) 조작합니다. 원격 디버깅이 꺼져 있으면 Chrome 주소창에 "
+            "chrome://inspect/#remote-debugging 을 입력해 켜고(다 쓴 뒤 끌 수 있음), 연결할 때 Chrome이 묻는 '허용'을 눌러 주세요. "
+            "로그인 · 비밀번호 재확인 · 권한 승인 팝업은 직접 눌러 주세요."
         )
         info.setObjectName("MutedText")
         info.setWordWrap(True)
@@ -355,7 +357,7 @@ class AccountConnectDialog(QDialog):
 
         form = QFormLayout()
         self.cb_capture_browser = QComboBox()
-        self.cb_capture_browser.addItem("Google Chrome 자동 조작 (권장 · 토큰 + App ID + Secret)", CAPTURE_AUTO_CHROME)
+        self.cb_capture_browser.addItem("내 Google Chrome 그대로 자동 조작 (권장 · 토큰 + App ID + Secret)", CAPTURE_AUTO_CHROME)
         self.cb_capture_browser.addItem("Playwright 내장 브라우저 자동 조작", CAPTURE_AUTO_BUILTIN)
         self.cb_capture_browser.addItem("사용 중인 Google Chrome (기존 로그인 · 토큰 감지만)", CAPTURE_WATCH_REAL)
         form.addRow("실행 브라우저", self.cb_capture_browser)
@@ -466,6 +468,10 @@ class AccountConnectDialog(QDialog):
         self._worker.start()
 
     def _start_explorer_capture(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            # 취소 직후 다시 누르면 이전 작업이 '허용' 대기 중일 수 있어 두 작업이 Chrome을 동시에 조작하지 않게 막는다
+            self._set_status("이전 작업을 끝내는 중입니다 · 잠시 후 다시 눌러 주세요", "warn")
+            return
         self._capture_cancel.clear()
         self._set_status("Chrome 준비 중…", "info")
         app_id = self.ed_chrome_app_id.text().strip() or self.ed_oauth_app_id.text().strip()
