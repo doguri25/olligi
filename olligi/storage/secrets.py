@@ -28,7 +28,7 @@ def account_secret_key(account_id: str, field: str) -> str:
     return f"acc:{account_id}:{field}"
 
 _REDACT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\bEA[A-Za-z0-9]{20,}\b"), "***REDACTED_META_TOKEN***"),
+    (re.compile(r"\b(?:EA|IG)[A-Za-z0-9_-]{20,}"), "***REDACTED_META_TOKEN***"),
     (re.compile(r"\bAIza[A-Za-z0-9_-]{20,}\b"), "***REDACTED_GEMINI_KEY***"),
     (re.compile(r"\bsk-ant-[A-Za-z0-9_-]{10,}\b"), "***REDACTED_CLAUDE_KEY***"),
     (re.compile(r"(access_token=)[^&\s\"']+"), r"\1***REDACTED***"),

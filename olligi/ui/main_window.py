@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from olligi.app_context import AppContext
+from olligi.core.models import JobStatus
 from olligi.core.updater import (
     UpdateInfo,
     can_self_install,
@@ -32,8 +33,8 @@ from olligi.core.updater import (
     schedule_install_on_exit,
     utc_now_iso,
 )
-from olligi.providers.base import UserActionRequiredError
-from olligi.ui.icons import make_brand_pixmap, svg_icon, theme_icon_color
+from olligi.providers.base import PUBLISH_UNKNOWN, PUBLISH_UNKNOWN_MESSAGE, OlligiError, UserActionRequiredError
+from olligi.ui.icons import make_brand_pixmap, refresh_themed_icons, svg_icon, theme_icon_color
 from olligi.ui.mac_chrome import install_mac_chrome
 from olligi.ui.styles import get_stylesheet
 from olligi.ui.tray import OlligiTray, make_app_icon
@@ -42,6 +43,7 @@ from olligi.ui.widgets.account_picker import MacAccountPicker
 from olligi.version import APP_AUTHOR_CREDIT, APP_NAME, APP_REPO, APP_VERSION
 
 if TYPE_CHECKING:
+    from olligi.core.pipeline import PipelineReport
     from olligi.ui.views.compose_view import ComposeView
     from olligi.ui.views.logs_view import LogsView
     from olligi.ui.views.queue_view import QueueView
@@ -50,6 +52,14 @@ if TYPE_CHECKING:
     from olligi.ui.wizard.update_dialog import UpdateDownloadWorker
 
 logger = logging.getLogger(__name__)
+
+
+def _report_text(reports: list[PipelineReport]) -> str:
+    """작업 결과 문구. 실패한 건이 있으면 완료 알림 대신 오류로 보이도록 예외를 던진다."""
+    text = " / ".join(r.message for r in reports)
+    if any(r.status == JobStatus.FAILED for r in reports):
+        raise OlligiError(text)
+    return text
 
 
 class PipelineWorker(QThread):
@@ -400,6 +410,7 @@ class MainWindow(QMainWindow):
         if app:
             app.setStyleSheet(get_stylesheet(theme))
         self._refresh_nav_icons(theme)
+        refresh_themed_icons(self, theme)
         self.dashboard_view.refresh_icons(theme)
         if self._compose_view is not None:
             self._compose_view.refresh_icons(theme)
@@ -445,6 +456,8 @@ class MainWindow(QMainWindow):
             self._compose_view.refresh()
         if self._queue_view is not None:
             self._queue_view.refresh()
+        if self._studio_view is not None:
+            self._studio_view.refresh()
         if self._logs_view is not None:
             self._logs_view.refresh()
         if self._settings_view is not None:
@@ -675,7 +688,7 @@ class MainWindow(QMainWindow):
         if self.ctx.config.notifications.os_notify_on_failure:
             self.tray.notify(f"{APP_NAME} 확인 필요", msg, error=True)
         if is_user_action:
-            QMessageBox.warning(self, "사용자 인증 필요", msg)
+            QMessageBox.warning(self, "확인 필요", msg)
         else:
             QMessageBox.warning(self, "실행 오류", msg)
 
@@ -691,37 +704,63 @@ class MainWindow(QMainWindow):
             reports = self.ctx.build_pipeline().run_scheduled_slot(slot_label="manual", dry_run=dry_run)
             if not reports:
                 return "처리할 대기 폴더가 없습니다."
-            return " / ".join(r.message for r in reports)
+            return _report_text(reports)
 
         self._run_async(task)
 
+    def _confirm_not_posted(self, hint: str = "") -> bool:
+        """게시 결과를 모르는 건을 다시 올리기 전에, 인스타그램에 없는지 사용자가 확인하게 한다."""
+        answer = QMessageBox.question(
+            self,
+            "게시 여부 확인",
+            f"{PUBLISH_UNKNOWN_MESSAGE}{hint}\n\n인스타그램에 없는 것을 확인했고 다시 올릴까요?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
     def _publish_specific(self, folder_id: str, dry_run: bool, caption_override: str) -> None:
+        job = self.ctx.job_repo.get_by_folder_id(folder_id) or {}
+        confirmed = not dry_run and job.get("last_error_code") == PUBLISH_UNKNOWN
+        if confirmed and not self._confirm_not_posted(
+            "\n이미 올라갔다면 Drive에서 폴더 이름 끝에 '_완료'를 붙여 주세요. 대기열에서 빠집니다."
+        ):
+            return
+
         def task() -> str:
-            pipeline = self.ctx.build_pipeline()
-            pending = pipeline.scan_queue()
-            target = next((f for f in pending if f.id == folder_id), None)
-            if not target:
-                return "선택한 폴더가 대기열에 없거나 이미 처리되었습니다."
-            rep = pipeline.process_folder(
-                target,
-                dry_run=dry_run,
-                caption_override=caption_override or None,
+            rep = self.ctx.build_pipeline().publish_folder(
+                folder_id, dry_run=dry_run, caption_override=caption_override or None, confirmed=confirmed
             )
-            return rep.message
+            if rep is None:
+                raise OlligiError("이 폴더는 지금 올릴 수 없습니다. 이미 완료했거나, 보류했거나, 다른 곳에서 올리는 중입니다.")
+            return _report_text([rep])
 
         self._run_async(task)
 
     def _publish_direct(self, post_id: int, dry_run: bool) -> None:
+        post = self.ctx.direct_repo.get(post_id) or {}
+        unknown = post.get("last_error") == PUBLISH_UNKNOWN_MESSAGE or post.get("status") == "PUBLISHING"
+        if unknown and not dry_run and not self._confirm_not_posted():
+            return
+
         def task() -> str:
-            rep = self.ctx.build_pipeline().publish_direct_post(post_id, dry_run=dry_run)
-            return rep.message
+            pipeline = self.ctx.build_direct_pipeline(post_id)
+            return _report_text(
+                [pipeline.publish_direct_post(post_id, dry_run=dry_run, expected_status=post.get("status"))]
+            )
 
         self._run_async(task)
 
     def _open_wizard(self) -> None:
         from olligi.ui.wizard.setup_wizard import open_setup_wizard
 
-        if open_setup_wizard(self.ctx, parent=self):
+        accepted = open_setup_wizard(self.ctx, parent=self)
+        if self._settings_view is not None:
+            self._settings_view.reload_wizard_fields()
+            if accepted:  # 저장하지 않은 옛 입력이 마법사에서 저장한 토큰을 덮지 않게 한다
+                self._settings_view.ed_meta_token.clear()
+                self._settings_view.ed_meta_secret.clear()
+        if accepted:
             self._refresh_all()
 
     def _open_meta_refresh(self) -> None:

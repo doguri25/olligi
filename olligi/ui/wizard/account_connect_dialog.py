@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from olligi.app_context import AppContext
-from olligi.core.config import AccountProfile
+from olligi.core.config import TOKEN_NEVER_EXPIRES, AccountProfile
 from olligi.core.links import (
     META_APPS_CONSOLE_URL,
     META_GRAPH_EXPLORER_URL,
@@ -41,9 +41,10 @@ from olligi.providers.meta_oauth import (
     parse_meta_credentials_blob,
     resolve_meta_accounts_from_token,
 )
-from olligi.storage.secrets import META_APP_ID, META_APP_SECRET
-from olligi.ui.icons import svg_icon, theme_icon_color
+from olligi.ui.icons import set_themed_icon, svg_icon, theme_icon_color
+from olligi.ui.widgets.flow_layout import FlowLayout
 from olligi.ui.widgets.link_helpers import make_link_button, with_link_buttons
+from olligi.ui.widgets.view_helpers import scrollable
 
 
 class _OAuthWorker(QThread):
@@ -63,7 +64,7 @@ class _OAuthWorker(QThread):
             res = self.flow.run(
                 app_id=self.app_id,
                 app_secret=self.app_secret,
-                open_url_fn=self.ctx.chrome.open_url,
+                open_url_fn=self.ctx.chrome.open_in_real_chrome,  # 이미 로그인된 브라우저라 허용만 누르면 된다
                 port=self.port,
                 api_version=self.ctx.config.instagram.graph_api_version,
             )
@@ -167,11 +168,16 @@ class AccountConnectDialog(QDialog):
         self._flow = MetaOAuthLocalFlow()
         self._capture_cancel = threading.Event()
         self._worker: QThread | None = None
+        self._cancelled = False
+        self._watching_clipboard = False
+        creds = ctx.get_account_meta_credentials()
+        self._saved_app_id = creds["app_id"]
+        self._saved_app_secret = creds["app_secret"]
         self._last_result: dict[str, Any] | None = None
         self.added_profiles: list[AccountProfile] = []
 
         self.setWindowTitle("간편 인스타그램 · 메타 계정 연결")
-        self.resize(760, 660)
+        self.resize(760, 740)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 22)
@@ -180,8 +186,7 @@ class AccountConnectDialog(QDialog):
         title = QLabel("간편 계정 연결 (다중 인스타 · 메타 계정)")
         title.setObjectName("PageTitle")
         desc = QLabel(
-            "Chrome 자동 가져오기 버튼 하나로 App ID · App Secret · 토큰을 모두 채우거나, "
-            "토큰 · .env · JSON을 붙여넣기 / 파일로 불러와 연결된 모든 인스타그램 계정을 자동으로 불러옵니다."
+            "세 가지 방법 중 하나만 쓰면 됩니다. 토큰을 찾으면 연결된 인스타그램 계정이 아래에 나타납니다."
         )
         desc.setObjectName("MutedText")
         desc.setWordWrap(True)
@@ -190,10 +195,10 @@ class AccountConnectDialog(QDialog):
 
         fg = theme_icon_color(ctx.config.ui.theme, "accent")
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_explorer_tab(), svg_icon("browser", fg, 18), "Chrome 자동 가져오기 (권장)")
-        self.tabs.addTab(self._build_smart_paste_tab(), svg_icon("clipboard", fg, 18), "붙여넣기 · 파일")
-        self.tabs.addTab(self._build_oauth_tab(), svg_icon("bolt", fg, 18), "1-클릭 메타 로그인")
-        root.addWidget(self.tabs)
+        self.tabs.addTab(scrollable(self._build_explorer_tab()), svg_icon("browser", fg, 18), "Chrome 자동 가져오기")
+        self.tabs.addTab(scrollable(self._build_smart_paste_tab()), svg_icon("clipboard", fg, 18), "토큰 복사 · 붙여넣기")
+        self.tabs.addTab(scrollable(self._build_oauth_tab()), svg_icon("bolt", fg, 18), "1-클릭 메타 로그인")
+        root.addWidget(self.tabs, 3)
 
         # 결과 목록 카드
         res_card = QFrame()
@@ -208,11 +213,11 @@ class AccountConnectDialog(QDialog):
         self.lbl_status.setObjectName("BadgeInfo")
         rh.addWidget(rl_title)
         rh.addStretch()
-        rh.addWidget(self.lbl_status)
+        rh.addWidget(self.lbl_status, 0, Qt.AlignmentFlag.AlignVCenter)
         rl.addLayout(rh)
 
         self.account_list = QListWidget()
-        self.account_list.setMinimumHeight(130)
+        self.account_list.setMinimumHeight(90)
         rl.addWidget(self.account_list)
         root.addWidget(res_card, 1)
 
@@ -241,48 +246,52 @@ class AccountConnectDialog(QDialog):
         lay = QVBoxLayout(w)
         lay.setSpacing(8)
         hint = QLabel(
-            "Meta/Page/System User 토큰(EA...) 또는 Instagram Login 토큰(IG...) 1개만 붙여넣어도 계정을 자동 조회합니다.\n"
-            "JSON이나 .env(APP_ID=..., APP_SECRET=..., TOKEN=..., IG_USER_ID=...) 전체를 붙여넣어도 자동 파싱합니다."
+            "가장 간단한 방법입니다. Facebook 페이지와 App Secret이 없어도 됩니다. (인스타그램 프로페셔널 계정 필요)\n"
+            "1. 아래 버튼으로 Meta 앱 콘솔을 열고 앱을 고릅니다. 앱이 없으면 먼저 만듭니다.\n"
+            "2. 왼쪽 메뉴 Instagram → API setup with Instagram business login → Generate token을 누릅니다.\n"
+            "3. 토큰을 복사하고 이 창으로 돌아오면 자동으로 연결합니다."
         )
         hint.setObjectName("MutedText")
         hint.setWordWrap(True)
         lay.addWidget(hint)
+        btn_ig = QPushButton("  Instagram 토큰 발급 열기")
+        btn_ig.setObjectName("PrimaryBtn")
+        set_themed_icon(btn_ig, "external_link", "on_primary")
+        btn_ig.clicked.connect(self._start_instagram_connect)
+        theme = self.ctx.config.ui.theme
+        ig_row = FlowLayout()
+        ig_row.addWidget(btn_ig)
+        ig_row.addWidget(make_link_button("Graph API Explorer", META_GRAPH_EXPLORER_URL, theme=theme))
+        ig_row.addWidget(make_link_button("토큰 검사", META_TOKEN_DEBUGGER_URL, theme=theme))
+        lay.addLayout(ig_row)
 
         self.ed_blob = QPlainTextEdit()
         self.ed_blob.setPlaceholderText(
-            "예시 1) EAABsbCS1iHg... 또는 IGAA...\n"
-            "예시 2) APP_ID=123456789\nAPP_SECRET=abcdef...\nACCESS_TOKEN=EAAB...\nIG_USER_ID=17841400000000000"
+            "직접 붙여넣기: 토큰(IG… / EA…) 하나 또는 .env / JSON 내용 전체"
         )
-        self.ed_blob.setMaximumHeight(110)
+        self.ed_blob.setFixedHeight(60)
         lay.addWidget(self.ed_blob)
 
         self.ed_smart_ig_id = QLineEdit()
         self.ed_smart_ig_id.setPlaceholderText("Instagram User ID (선택 · 자동 조회가 안 될 때만 숫자 ID 입력)")
         lay.addWidget(self.ed_smart_ig_id)
 
-        row = QHBoxLayout()
-        theme = self.ctx.config.ui.theme
+        row = FlowLayout()
         btn_clip = QPushButton("  클립보드 붙여넣기")
         btn_clip.setObjectName("SecondaryBtn")
-        btn_clip.setIcon(svg_icon("clipboard", "#334155", 18))
-        btn_clip.setIconSize(QSize(18, 18))
+        set_themed_icon(btn_clip, "clipboard", theme=theme)
         btn_clip.clicked.connect(self._paste_from_clipboard)
         btn_file = QPushButton("  파일 불러오기")
         btn_file.setObjectName("SecondaryBtn")
-        btn_file.setIcon(svg_icon("plus", "#334155", 18))
-        btn_file.setIconSize(QSize(18, 18))
+        set_themed_icon(btn_file, "plus", theme=theme)
         btn_file.setToolTip(".env / .json / .txt 파일에서 토큰 · App ID · App Secret · IG ID를 읽어 바로 조회합니다.")
         btn_file.clicked.connect(self._load_from_file)
-        btn_lookup = QPushButton("  연결된 인스타 계정 자동 조회")
-        btn_lookup.setObjectName("PrimaryBtn")
-        btn_lookup.setIcon(svg_icon("search", "#ffffff", 18))
-        btn_lookup.setIconSize(QSize(18, 18))
+        btn_lookup = QPushButton("  계정 조회")
+        btn_lookup.setObjectName("SecondaryBtn")
+        set_themed_icon(btn_lookup, "search", "accent", theme=theme)
         btn_lookup.clicked.connect(self._start_smart_lookup)
         row.addWidget(btn_clip)
         row.addWidget(btn_file)
-        row.addWidget(make_link_button("토큰 발급 열기", META_GRAPH_EXPLORER_URL, theme=theme))
-        row.addWidget(make_link_button("토큰 검사", META_TOKEN_DEBUGGER_URL, theme=theme))
-        row.addStretch()
         row.addWidget(btn_lookup)
         lay.addLayout(row)
         return w
@@ -292,9 +301,9 @@ class AccountConnectDialog(QDialog):
         lay = QVBoxLayout(w)
         lay.setSpacing(8)
         form = QFormLayout()
-        self.ed_oauth_app_id = QLineEdit(self.ctx.secrets.get(META_APP_ID) or "")
+        self.ed_oauth_app_id = QLineEdit(self._saved_app_id)
         self.ed_oauth_app_id.setPlaceholderText("Meta App ID")
-        self.ed_oauth_secret = QLineEdit(self.ctx.secrets.get(META_APP_SECRET) or "")
+        self.ed_oauth_secret = QLineEdit(self._saved_app_secret)
         self.ed_oauth_secret.setEchoMode(QLineEdit.EchoMode.Password)
         self.ed_oauth_secret.setPlaceholderText("Meta App Secret (60일 장기 토큰 자동 변환)")
         self.sp_oauth_port = QSpinBox()
@@ -361,7 +370,7 @@ class AccountConnectDialog(QDialog):
         self.cb_capture_browser.addItem("Playwright 내장 브라우저 자동 조작", CAPTURE_AUTO_BUILTIN)
         self.cb_capture_browser.addItem("사용 중인 Google Chrome (기존 로그인 · 토큰 감지만)", CAPTURE_WATCH_REAL)
         form.addRow("실행 브라우저", self.cb_capture_browser)
-        self.ed_chrome_app_id = QLineEdit(self.ctx.secrets.get(META_APP_ID) or "")
+        self.ed_chrome_app_id = QLineEdit(self._saved_app_id)
         self.ed_chrome_app_id.setPlaceholderText("비워 두면 자동으로 찾음 · Meta 앱이 여러 개일 때만 입력")
         form.addRow("Meta App ID (선택)", self.ed_chrome_app_id)
         lay.addLayout(form)
@@ -417,6 +426,49 @@ class AccountConnectDialog(QDialog):
         self.ed_blob.setPlainText(text)
         self._start_smart_lookup()
 
+    def _begin(self, status: str) -> bool:
+        """새 작업을 시작해도 되면 상태를 정리하고 True. 두 작업이 Chrome과 결과를 서로 덮어쓰지 않게 막는다."""
+        if self._worker is not None and self._worker.isRunning():
+            self._set_status("이전 작업을 끝내는 중입니다 · 잠시 후 다시 눌러 주세요", "warn")
+            return False
+        self._stop_clipboard_watch()
+        self._capture_cancel.clear()
+        self._cancelled = False
+        self.btn_cancel_op.setEnabled(True)
+        self._set_status(status, "info")
+        return True
+
+    def _run_worker(self, worker: _OAuthWorker | _SmartLookupWorker | _ExplorerCaptureWorker) -> None:
+        self._worker = worker
+        worker.finished_ok.connect(self._on_accounts_found)
+        worker.failed.connect(self._on_error)
+        worker.start()
+
+    def _start_instagram_connect(self) -> None:
+        """사용자의 Chrome에서 토큰 발급 화면을 열고, 복사한 토큰이 클립보드에 들어오면 바로 연결한다."""
+        if not self._begin("토큰 복사를 기다리는 중…"):
+            return
+        if not self.ctx.chrome.open_in_real_chrome(META_APPS_CONSOLE_URL):
+            QMessageBox.warning(
+                self, "브라우저 안내", f"브라우저를 열지 못했습니다. 이 주소를 직접 열어 주세요:\n{META_APPS_CONSOLE_URL}"
+            )
+        # 주기적으로 읽지 않고 클립보드가 바뀔 때만 확인한다 (버튼을 누르기 전 내용은 읽지 않음)
+        QApplication.clipboard().dataChanged.connect(self._check_clipboard)
+        self._watching_clipboard = True
+
+    def _stop_clipboard_watch(self) -> None:
+        if self._watching_clipboard:
+            QApplication.clipboard().dataChanged.disconnect(self._check_clipboard)
+            self._watching_clipboard = False
+
+    def _check_clipboard(self) -> None:
+        text = QApplication.clipboard().text()
+        if len(parse_meta_credentials_blob(text).get("access_token", "")) < 40:
+            return  # 토큰이 아닌 다른 글을 복사한 경우 계속 기다린다
+        self._stop_clipboard_watch()
+        self.ed_blob.setPlainText(text)
+        self._start_smart_lookup()
+
     def _safe_open_console(self) -> None:
         try:
             self.ctx.meta_setup.open_apps_console()
@@ -436,17 +488,17 @@ class AccountConnectDialog(QDialog):
         app_id = parsed.get("app_id") or self.ed_oauth_app_id.text().strip()
         app_secret = parsed.get("app_secret") or self.ed_oauth_secret.text().strip()
         ig_user_id = parsed.get("ig_user_id") or self.ed_smart_ig_id.text().strip()
-        self._set_status("계정 조회 중…", "info")
-        self._worker = _SmartLookupWorker(
-            token=token,
-            app_id=app_id,
-            app_secret=app_secret,
-            api_version=self.ctx.config.instagram.graph_api_version,
-            ig_user_id=ig_user_id,
+        if not self._begin("계정 조회 중…"):
+            return
+        self._run_worker(
+            _SmartLookupWorker(
+                token=token,
+                app_id=app_id,
+                app_secret=app_secret,
+                api_version=self.ctx.config.instagram.graph_api_version,
+                ig_user_id=ig_user_id,
+            )
         )
-        self._worker.finished_ok.connect(self._on_accounts_found)
-        self._worker.failed.connect(self._on_error)
-        self._worker.start()
 
     def _start_oauth_login(self) -> None:
         app_id = self.ed_oauth_app_id.text().strip()
@@ -454,29 +506,23 @@ class AccountConnectDialog(QDialog):
         if not app_id or not app_secret:
             QMessageBox.information(self, "입력 필요", "Meta App ID와 App Secret을 먼저 입력해 주세요.")
             return
-        self._set_status("브라우저 로그인 대기 중…", "info")
-        self.btn_cancel_op.setEnabled(True)
-        self._worker = _OAuthWorker(
-            flow=self._flow,
-            ctx=self.ctx,
-            app_id=app_id,
-            app_secret=app_secret,
-            port=self.sp_oauth_port.value(),
+        if not self._begin("브라우저 로그인 대기 중…"):
+            return
+        self._run_worker(
+            _OAuthWorker(
+                flow=self._flow,
+                ctx=self.ctx,
+                app_id=app_id,
+                app_secret=app_secret,
+                port=self.sp_oauth_port.value(),
+            )
         )
-        self._worker.finished_ok.connect(self._on_accounts_found)
-        self._worker.failed.connect(self._on_error)
-        self._worker.start()
 
     def _start_explorer_capture(self) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            # 취소 직후 다시 누르면 이전 작업이 '허용' 대기 중일 수 있어 두 작업이 Chrome을 동시에 조작하지 않게 막는다
-            self._set_status("이전 작업을 끝내는 중입니다 · 잠시 후 다시 눌러 주세요", "warn")
+        if not self._begin("Chrome 준비 중…"):
             return
-        self._capture_cancel.clear()
-        self._set_status("Chrome 준비 중…", "info")
         app_id = self.ed_chrome_app_id.text().strip() or self.ed_oauth_app_id.text().strip()
-        self.btn_cancel_op.setEnabled(True)
-        self._worker = _ExplorerCaptureWorker(
+        worker = _ExplorerCaptureWorker(
             ctx=self.ctx,
             app_id=app_id,
             # 저장된 Secret은 저장된 App ID의 것이므로 다른 앱을 고르면 넘기지 않는다 (장기 토큰 변환 실패 방지)
@@ -484,11 +530,9 @@ class AccountConnectDialog(QDialog):
             mode=str(self.cb_capture_browser.currentData()),
             cancel_event=self._capture_cancel,
         )
-        self._worker.status_changed.connect(lambda s: self._set_status(s, "info"))
-        self._worker.creds_collected.connect(self._on_creds_collected)
-        self._worker.finished_ok.connect(self._on_accounts_found)
-        self._worker.failed.connect(self._on_error)
-        self._worker.start()
+        worker.status_changed.connect(lambda s: self._cancelled or self._set_status(s, "info"))
+        worker.creds_collected.connect(self._on_creds_collected)
+        self._run_worker(worker)
 
     def _on_creds_collected(self, creds: dict[str, Any]) -> None:
         if creds.get("app_id"):
@@ -498,17 +542,20 @@ class AccountConnectDialog(QDialog):
             self.ed_oauth_secret.setText(str(creds["app_secret"]))
 
     def _cancel_flow(self) -> None:
+        self._cancelled = True
+        self._stop_clipboard_watch()
         self._flow.cancel()
         self._capture_cancel.set()
         self.btn_cancel_op.setEnabled(False)
         self._set_status("취소됨", "warn")
 
-    def reject(self) -> None:
-        self._flow.cancel()
-        self._capture_cancel.set()
-        super().reject()
+    def done(self, result: int) -> None:
+        self._cancel_flow()
+        super().done(result)
 
     def _on_accounts_found(self, result: dict[str, Any]) -> None:
+        if self._cancelled:
+            return
         self.btn_cancel_op.setEnabled(False)
         self._last_result = result
         accounts = result.get("accounts", [])
@@ -517,15 +564,35 @@ class AccountConnectDialog(QDialog):
             uname = acc.get("username") or "(이름 없음)"
             page_name = acc.get("page_name") or ""
             ig_id = acc.get("ig_user_id") or ""
-            item = QListWidgetItem(f"@{uname}  ·  Page: {page_name}  ·  IG ID: {ig_id}")
+            parts = [f"@{uname}", f"페이지: {page_name}" if page_name else "", f"IG ID: {ig_id}"]
+            item = QListWidgetItem("  ·  ".join(p for p in parts if p))
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked)
             self.account_list.addItem(item)
         self.btn_apply.setEnabled(bool(accounts))
-        badge_txt = f"{len(accounts)}개 발견" + (" · 60일 토큰 변환됨" if result.get("exchanged") else "")
-        self._set_status(badge_txt, "ok")
+        badge_txt = f"{len(accounts)}개 발견"
+        if any(acc.get("expires_at") == TOKEN_NEVER_EXPIRES for acc in accounts):
+            badge_txt += " · 만료되지 않는 토큰"
+        elif result.get("exchanged"):
+            badge_txt += " · 60일 토큰 변환됨"
+        warning = self._short_token_warning(result)
+        if warning:
+            badge_txt += " · 만료일 확인 필요"
+        self._set_status(badge_txt, "ok" if accounts and not warning else "warn")
+
+    @staticmethod
+    def _short_token_warning(result: dict[str, Any]) -> str:
+        """Facebook 토큰을 장기 토큰으로 바꾸지 못했으면 몇 시간 뒤 끊길 수 있다고 알린다."""
+        if result.get("exchanged") or not str(result.get("access_token") or "").startswith("EA"):
+            return ""
+        return (
+            "\n\n이 토큰은 60일 토큰으로 바꾸지 못해 몇 시간 뒤 만료될 수 있습니다.\n"
+            "App ID와 App Secret을 함께 넣어 다시 연결하면 오래 쓸 수 있습니다."
+        )
 
     def _on_error(self, msg: str) -> None:
+        if self._cancelled:
+            return  # 직접 취소했거나 창을 닫은 뒤에는 오류 창을 띄우지 않는다
         self.btn_cancel_op.setEnabled(False)
         self._set_status("조회 실패", "err")
         QMessageBox.warning(self, "계정 연결 실패", msg)
@@ -551,6 +618,7 @@ class AccountConnectDialog(QDialog):
             acc = accounts[idx]
             uname = str(acc.get("username") or "").lstrip("@")
             ig_id = str(acc.get("ig_user_id") or "")
+            acc_token = str(acc.get("access_token") or token)
             existing = next(
                 (a for a in self.ctx.config.accounts if (ig_id and a.ig_user_id == ig_id) or (uname and a.username.lower() == uname.lower())),
                 None,
@@ -568,23 +636,20 @@ class AccountConnectDialog(QDialog):
                 queue_folder_id=(existing.queue_folder_id if existing else ""),
                 watermark_text=(existing.watermark_text if existing else f"@{uname}" if uname else ""),
                 brand_tone=(existing.brand_tone if existing else ""),
-                token_expires_at=expires_at or (existing.token_expires_at if existing else ""),
+                token_expires_at=str(acc.get("expires_at") or expires_at),
             )
-            stored = self.ctx.config.upsert_account(profile, set_active=(pos == 0))
-            if token:
-                self.ctx.secrets.set_account_secret(stored.id, "meta_token", token)
-            if ig_id:
-                self.ctx.secrets.set_account_secret(stored.id, "ig_user_id", ig_id)
-            if app_id:
-                self.ctx.secrets.set_account_secret(stored.id, "app_id", app_id)
-            if app_secret:
-                self.ctx.secrets.set_account_secret(stored.id, "app_secret", app_secret)
+            with self.ctx.account_lock:
+                stored = self.ctx.config.upsert_account(profile, set_active=(pos == 0))
+                if acc_token:
+                    self.ctx.secrets.set_account_secret(stored.id, "meta_token", acc_token)
+                if ig_id:
+                    self.ctx.secrets.set_account_secret(stored.id, "ig_user_id", ig_id)
+                if app_id:
+                    self.ctx.secrets.set_account_secret(stored.id, "app_id", app_id)
+                if app_secret:
+                    self.ctx.secrets.set_account_secret(stored.id, "app_secret", app_secret)
             saved.append(stored)
 
-        if app_id:
-            self.ctx.secrets.set(META_APP_ID, app_id)
-        if app_secret:
-            self.ctx.secrets.set(META_APP_SECRET, app_secret)
         self.ctx.save_config()
         self.added_profiles = saved
         return saved
@@ -602,5 +667,5 @@ class AccountConnectDialog(QDialog):
             return
         saved = self.apply_discovered_accounts(self._last_result, selected_indices=selected)
         names = ", ".join(f"@{p.username}" for p in saved)
-        QMessageBox.information(self, "계정 연결 완료", f"연결된 계정: {names}")
+        QMessageBox.information(self, "계정 연결 완료", f"연결된 계정: {names}{self._short_token_warning(self._last_result)}")
         self.accept()

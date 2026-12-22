@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
+import threading
+from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -33,19 +38,44 @@ from olligi.core.state_machine import (
     KEY_CAPTION_FILE_ID,
     KEY_IG_MEDIA_ID,
     KEY_LAST_ERROR,
-    KEY_RENDERED_IDS,
+    KEY_OWNER,
     KEY_RETRY_COUNT,
+    KEY_STATUS,
     FolderStateMachine,
 )
 from olligi.imaging.composer import render_post_images
 from olligi.imaging.normalizer import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, choose_target_aspect
 from olligi.imaging.template_resolver import filter_post_media_images, resolve_template
 from olligi.providers.ai_orchestrator import AIOrchestrator
-from olligi.providers.base import OlligiError, TokenExpiredError, UserActionRequiredError
+from olligi.providers.base import (
+    PUBLISH_UNKNOWN,
+    PUBLISH_UNKNOWN_MESSAGE,
+    OlligiError,
+    TokenExpiredError,
+    UserActionRequiredError,
+)
 from olligi.providers.media_host import MediaHost, create_media_host
 from olligi.storage.repositories import DirectPostRepository, JobRepository, LogRepository
 
 logger = logging.getLogger(__name__)
+
+_RUN_LOCK = threading.RLock()
+
+
+def _exclusive(fn: Any) -> Any:
+    """수동 실행과 예약 실행이 겹쳐 같은 게시물을 두 번 올리지 않도록 앱 전체에서 한 번에 하나만 실행한다."""
+
+    @wraps(fn)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        with _RUN_LOCK:
+            return fn(*args, **kwargs)
+
+    return run
+
+
+def _safe_local_name(name: str) -> str:
+    """Drive 파일명에는 '/' 등이 들어갈 수 있어 작업 폴더 밖이나 하위 폴더로 저장되지 않게 바꾼다."""
+    return re.sub(r'[\\/:*?"<>|]', "_", name)
 
 
 def copy_media_to_direct_store(post_key: str, source_paths: list[Path]) -> list[Path]:
@@ -121,6 +151,7 @@ class PublishPipeline:
             return sorted(folders, key=lambda f: f.created_time or f.name, reverse=True)
         return sorted(folders, key=lambda f: f.created_time or f.name)
 
+    @_exclusive
     def scan_queue(self) -> list[DriveFolder]:
         """대기열 폴더를 스캔하고 리네임 누락 건을 복구한 뒤 처리 가능 폴더 목록을 반환한다."""
         queue_id, _, _ = self._ensure_root_folders()
@@ -129,22 +160,34 @@ class PublishPipeline:
         pending: list[DriveFolder] = []
 
         for folder in all_folders:
+            job = self.job_repo.get_by_folder_id(folder.id) or {}
+            media_id = self.sm.get_ig_media_id(folder) or job.get("ig_media_id")
+            if media_id:  # 게시 직후 Drive 기록에 실패했던 폴더는 로컬 DB에만 게시 ID가 있다
+                folder.app_properties[KEY_IG_MEDIA_ID] = str(media_id)
             if self.sm.needs_rename_only(folder):
-                new_name = self.sm.make_completed_name(folder.name, existing_names=existing_names)
-                self.drive.rename_file(folder.id, new_name)
+                try:
+                    new_name = self._mark_completed_on_drive(folder, str(media_id), existing_names)
+                except Exception as exc:
+                    self.log_repo.add("WARN", "RENAME", f"게시 완료 표시를 다음에 다시 시도합니다 ({folder.name}): {exc}")
+                    continue
                 existing_names.add(new_name)
                 self.job_repo.upsert_job(
                     drive_folder_id=folder.id,
                     original_name=folder.name,
                     current_name=new_name,
                     status=JobStatus.COMPLETED.value,
-                    ig_media_id=self.sm.get_ig_media_id(folder),
+                    ig_media_id=str(media_id),
                     drive_created_at=folder.created_time,
                 )
                 self.log_repo.add("INFO", "RENAME", f"누락된 _완료 이름 변경 복구: {folder.name} -> {new_name}")
                 continue
 
+            self._settle_interrupted(folder, job)
             status = self.sm.get_status(folder)
+            error_code = job.get("last_error_code")
+            last_error = job.get("last_error_message") or folder.app_properties.get(KEY_LAST_ERROR)
+            if self._is_result_unknown(folder):
+                error_code, last_error = PUBLISH_UNKNOWN, PUBLISH_UNKNOWN_MESSAGE
             self.job_repo.upsert_job(
                 drive_folder_id=folder.id,
                 original_name=folder.name,
@@ -152,6 +195,8 @@ class PublishPipeline:
                 status=status.value,
                 ig_media_id=self.sm.get_ig_media_id(folder),
                 retry_count=self.sm.get_retry_count(folder),
+                last_error_code=error_code,
+                last_error_message=last_error,
                 drive_created_at=folder.created_time,
             )
             if self.sm.can_process(folder, owner=self.owner_id):
@@ -159,13 +204,75 @@ class PublishPipeline:
 
         return self._sort_folders(pending)
 
+    def _is_result_unknown(self, folder: DriveFolder) -> bool:
+        return (
+            self.sm.get_status(folder) == JobStatus.PAUSED
+            and folder.app_properties.get(KEY_LAST_ERROR) == PUBLISH_UNKNOWN
+        )
+
+    def _settle_interrupted(self, folder: DriveFolder, job: dict[str, Any]) -> None:
+        """Drive에 '준비 중 · 게시 중'으로 남은 폴더가 실제로 어떻게 끝났는지 판단해 바로잡는다."""
+        if job.get("ig_media_id"):  # 게시는 끝났고 Drive 기록만 실패했다
+            folder.app_properties[KEY_IG_MEDIA_ID] = str(job["ig_media_id"])
+        status = self.sm.get_status(folder)
+        if status not in (JobStatus.PREPARING, JobStatus.PUBLISHING):
+            return
+        mine = folder.app_properties.get(KEY_OWNER) == self.owner_id
+        if mine and job.get("status") == JobStatus.FAILED.value:  # 실패를 Drive에 적지 못한 경우
+            props = {KEY_STATUS: JobStatus.FAILED.value, KEY_RETRY_COUNT: str(job.get("retry_count") or 1)}
+        elif (
+            mine
+            and job.get("last_error_code") == "TOKEN_EXPIRED"
+            and job.get("status") in (JobStatus.PAUSED.value, JobStatus.PENDING.value)
+        ):  # 토큰 만료로 거부된 뒤 새로 시도한 적이 없다. 토큰을 갱신하면 이어서 올린다
+            props = {KEY_STATUS: JobStatus.PENDING.value}
+        elif status == JobStatus.PUBLISHING and (mine or not self.sm.is_lock_active(folder)):
+            # 게시 도중 꺼졌거나 결과를 받지 못했다. 이미 올라갔을 수 있어 자동으로 다시 올리지 않는다.
+            props = {KEY_STATUS: JobStatus.PAUSED.value, KEY_LAST_ERROR: PUBLISH_UNKNOWN}
+        else:
+            return
+        folder.app_properties.update(props)
+        self._save_drive_state(folder, props)
+
+    def _save_drive_state(self, folder: DriveFolder, props: dict[str, str]) -> None:
+        """처리 결과를 Drive에 남긴다. 실패해도 원래 오류를 가리지 않으며, 다음 scan_queue가 로컬 DB로 바로잡는다."""
+        try:
+            self.drive.update_app_properties(folder.id, props)
+        except Exception as exc:
+            self.log_repo.add("WARN", "DRIVE", f"Drive에 상태를 기록하지 못했습니다 ({folder.name}): {exc}")
+
+    def _after_publish(self, what: str, step: Callable[[], Any]) -> Any:
+        """게시된 뒤의 기록 단계. 여기서 난 오류를 실패로 처리하면 다시 게시되므로, 남기기만 하고 계속한다."""
+        try:
+            return step()
+        except Exception as exc:
+            logger.warning("게시는 완료됐지만 %s에 실패했습니다: %s", what, exc)
+            with suppress(Exception):
+                self.log_repo.add("WARN", "PUBLISH", f"게시는 완료됐지만 {what}에 실패했습니다: {exc}")
+            return None
+
+    def _mark_completed_on_drive(
+        self, folder: DriveFolder, ig_media_id: str, existing_names: set[str] | None
+    ) -> str:
+        """ig_media_id를 먼저 기록(중복 게시 방지 핵심)한 뒤 폴더 이름에 _완료를 붙인다."""
+        self.drive.update_app_properties(
+            folder.id,
+            self.sm.build_lock_props(
+                JobStatus.COMPLETED,
+                owner=self.owner_id,
+                extra={KEY_IG_MEDIA_ID: ig_media_id, KEY_LAST_ERROR: ""},
+            ),
+        )
+        new_name = self.sm.make_completed_name(folder.name, existing_names=existing_names)
+        return self.drive.rename_file(folder.id, new_name)
+
     def _sync_shared_templates(self, templates_folder_id: str, dest_dir: Path) -> Path:
         dest_dir.mkdir(parents=True, exist_ok=True)
         files: list[DriveFile] = self.drive.list_files(templates_folder_id)
         for f in files:
             ext = Path(f.name).suffix.lower()
             if ext in IMAGE_EXTENSIONS or f.name.lower() == "rules.json":
-                self.drive.download_file(f.id, dest_dir / f.name)
+                self.drive.download_file(f.id, dest_dir / _safe_local_name(f.name))
         return dest_dir
 
     def _detect_media_type(self, files: list[Path]) -> tuple[MediaType, list[Path]]:
@@ -195,6 +302,44 @@ class PublishPipeline:
             s3_secret_key=self.s3_secret_key,
         )
 
+    @_exclusive
+    def publish_folder(
+        self,
+        folder_id: str,
+        dry_run: bool = False,
+        caption_override: str | None = None,
+        confirmed: bool = False,
+    ) -> PipelineReport | None:
+        """사용자가 직접 고른 폴더 1건을 처리한다. 처리할 수 없는 폴더면 None.
+
+        일시정지되거나 재시도 횟수를 다 써서 자동 실행이 건너뛰는 폴더도 다시 시도한다.
+        confirmed는 게시 결과를 모르는 폴더가 인스타그램에 없음을 사용자가 확인했을 때만 True.
+        """
+        self.scan_queue()
+        queue_id, _, _ = self._ensure_root_folders()
+        folders = self.drive.list_child_folders(queue_id)
+        folder = next((f for f in folders if f.id == folder_id), None)
+        if folder is None:
+            return None
+        self._settle_interrupted(folder, self.job_repo.get_by_folder_id(folder.id) or {})
+        if self._is_result_unknown(folder) and not confirmed:
+            raise UserActionRequiredError(PUBLISH_UNKNOWN_MESSAGE, reason=PUBLISH_UNKNOWN)
+        if self.sm.get_status(folder) in (JobStatus.PAUSED, JobStatus.FAILED):
+            folder.app_properties = {
+                **folder.app_properties,
+                KEY_STATUS: JobStatus.PENDING.value,
+                KEY_RETRY_COUNT: "0",
+            }
+        if not self.sm.can_process(folder, owner=self.owner_id):
+            return None
+        return self.process_folder(
+            folder,
+            dry_run=dry_run,
+            caption_override=caption_override,
+            existing_names={f.name for f in folders},
+        )
+
+    @_exclusive
     def process_folder(
         self,
         folder: DriveFolder,
@@ -204,6 +349,7 @@ class PublishPipeline:
         scheduled_slot: str | None = None,
     ) -> PipelineReport:
         """단일 폴더에 대해 준비 → 합성 → 게시(또는 드라이런) → _완료 리네임을 수행한다."""
+        self._settle_interrupted(folder, self.job_repo.get_by_folder_id(folder.id) or {})
         if not self.sm.can_process(folder, owner=self.owner_id):
             return PipelineReport(
                 folder_id=folder.id,
@@ -250,12 +396,14 @@ class PublishPipeline:
                     if item.name.lower() == "template":
                         tpl_sub_dir = raw_dir / "template"
                         for tf in self.drive.list_files(item.id):
-                            self.drive.download_file(tf.id, tpl_sub_dir / tf.name)
+                            self.drive.download_file(tf.id, tpl_sub_dir / _safe_local_name(tf.name))
                     continue
                 if item.name.startswith("."):
                     continue
-                dest = self.drive.download_file(item.id, raw_dir / item.name)
-                local_files.append(dest)
+                target = raw_dir / _safe_local_name(item.name)
+                if target.exists():  # Drive는 같은 이름의 파일을 여러 개 허용한다
+                    target = target.with_stem(f"{target.stem}_{item.id[:8]}")
+                local_files.append(self.drive.download_file(item.id, target))
 
             # 2) 미디어 유형 판별
             media_type, media_paths = self._detect_media_type(local_files)
@@ -393,13 +541,8 @@ class PublishPipeline:
 
             if self.config.drive.save_rendered_backup and media_type != MediaType.REELS:
                 rendered_folder = self.drive.find_or_create_folder("_rendered", parent_id=folder.id)
-                backup_ids: list[str] = []
                 for p in rendered_paths:
-                    up = self.drive.upload_file(p, rendered_folder.id, mime_type="image/jpeg")
-                    backup_ids.append(up.id)
-                self.drive.update_app_properties(
-                    folder.id, {KEY_RENDERED_IDS: ",".join(backup_ids)[:120]}
-                )
+                    self.drive.upload_file(p, rendered_folder.id, mime_type="image/jpeg")
 
             # 6) Meta Instagram Graph API 게시
             self.drive.update_app_properties(
@@ -414,41 +557,52 @@ class PublishPipeline:
             else:
                 pub_res = meta.publish_single_image(public_urls[0], caption_text)
 
-            # 7) 먼저 ig_media_id 기록 (중복 게시 방지 핵심) → 이후 _완료 리네임
-            now_iso = datetime.now(timezone.utc).isoformat()
-            self.drive.update_app_properties(
-                folder.id,
-                self.sm.build_lock_props(
-                    JobStatus.COMPLETED,
-                    owner=self.owner_id,
-                    extra={KEY_IG_MEDIA_ID: pub_res.ig_media_id, KEY_LAST_ERROR: ""},
+            # 7) 게시된 뒤에는 어떤 오류도 실패로 처리하지 않는다 (재시도하면 중복 게시).
+            #    로컬 DB와 Drive 중 한쪽에만 남아도 다음 scan_queue가 나머지를 복구한다.
+            self._after_publish(
+                "로컬 기록",
+                lambda: self.job_repo.upsert_job(
+                    drive_folder_id=folder.id,
+                    original_name=folder.name,
+                    current_name=folder.name,
+                    status=JobStatus.COMPLETED.value,
+                    media_type=media_type.value,
+                    caption_source=caption_source.value,
+                    caption_text=caption_text,
+                    template_source=template_source.value if template_source else None,
+                    compose_mode=self.config.template.compose_mode.value,
+                    ig_media_id=pub_res.ig_media_id,
+                    ig_permalink=pub_res.permalink,
+                    retry_count=0,
+                    scheduled_slot=scheduled_slot,
+                    drive_created_at=folder.created_time,
+                    published_at=datetime.now(timezone.utc).isoformat(),
                 ),
             )
-            new_name = self.sm.make_completed_name(folder.name, existing_names=existing_names)
-            renamed = self.drive.rename_file(folder.id, new_name)
-
-            self.job_repo.upsert_job(
-                drive_folder_id=folder.id,
-                original_name=folder.name,
-                current_name=renamed,
-                status=JobStatus.COMPLETED.value,
-                media_type=media_type.value,
-                caption_source=caption_source.value,
-                caption_text=caption_text,
-                template_source=template_source.value if template_source else None,
-                compose_mode=self.config.template.compose_mode.value,
-                ig_media_id=pub_res.ig_media_id,
-                ig_permalink=pub_res.permalink,
-                retry_count=0,
-                scheduled_slot=scheduled_slot,
-                drive_created_at=folder.created_time,
-                published_at=now_iso,
+            renamed = (
+                self._after_publish(
+                    "Drive 완료 표시",
+                    lambda: self._mark_completed_on_drive(folder, pub_res.ig_media_id, existing_names),
+                )
+                or folder.name
             )
-            self.log_repo.add(
-                "INFO",
-                "PUBLISH",
-                f"게시 완료: {folder.name} -> {renamed} (ig_media_id={pub_res.ig_media_id})",
-                job_id=job_id,
+            self._after_publish(
+                "로컬 기록",
+                lambda: self.job_repo.upsert_job(
+                    drive_folder_id=folder.id,
+                    original_name=folder.name,
+                    current_name=renamed,
+                    status=JobStatus.COMPLETED.value,
+                ),
+            )
+            self._after_publish(
+                "로그 기록",
+                lambda: self.log_repo.add(
+                    "INFO",
+                    "PUBLISH",
+                    f"게시 완료: {folder.name} -> {renamed} (ig_media_id={pub_res.ig_media_id})",
+                    job_id=job_id,
+                ),
             )
             return PipelineReport(
                 folder_id=folder.id,
@@ -474,8 +628,8 @@ class PublishPipeline:
                 last_error_message=str(exc),
             )
             if not dry_run:
-                self.drive.update_app_properties(
-                    folder.id,
+                self._save_drive_state(
+                    folder,
                     self.sm.build_lock_props(
                         JobStatus.PAUSED, owner=self.owner_id, extra={KEY_LAST_ERROR: exc.reason}
                     ),
@@ -491,6 +645,13 @@ class PublishPipeline:
                 last_error_code="TOKEN_EXPIRED",
                 last_error_message=str(exc),
             )
+            if not dry_run:  # 토큰을 갱신하면 이어서 처리되도록 '게시 중' 잠금을 푼다
+                self._save_drive_state(
+                    folder,
+                    self.sm.build_lock_props(
+                        JobStatus.PENDING, owner=self.owner_id, extra={KEY_LAST_ERROR: "TOKEN_EXPIRED"}
+                    ),
+                )
             self.log_repo.add("ERROR", "PUBLISH", str(exc), job_id=job_id)
             raise
         except Exception as exc:
@@ -506,14 +667,15 @@ class PublishPipeline:
                 last_error_message=err_msg,
             )
             if not dry_run:
-                self.drive.update_app_properties(
-                    folder.id,
+                self._save_drive_state(
+                    folder,
                     self.sm.build_lock_props(
                         JobStatus.FAILED,
                         owner=self.owner_id,
                         extra={
                             KEY_RETRY_COUNT: str(retry),
-                            KEY_LAST_ERROR: err_msg[:100],
+                            # Drive appProperties는 키 + 값이 UTF-8 124바이트를 넘으면 거부된다
+                            KEY_LAST_ERROR: err_msg.encode()[:100].decode(errors="ignore"),
                         },
                     ),
                 )
@@ -536,6 +698,7 @@ class PublishPipeline:
                     except Exception as exc:
                         logger.warning("임시 공개 파일 정리 실패(%s): %s", handle, exc)
 
+    @_exclusive
     def run_scheduled_slot(
         self,
         slot_label: str | None = None,
@@ -553,22 +716,39 @@ class PublishPipeline:
             targets = pending[: self.config.schedule.batch_limit_count]
 
         queue_id, _, _ = self._ensure_root_folders()
-        existing_names = {f.name for f in self.drive.list_child_folders(queue_id)}
         reports: list[PipelineReport] = []
-        for folder in targets:
-            rep = self.process_folder(
-                folder,
-                dry_run=dry_run,
-                existing_names=existing_names,
-                scheduled_slot=slot_label,
-            )
-            if rep.renamed_to:
-                existing_names.add(rep.renamed_to)
+        unknown: UserActionRequiredError | None = None
+        for target in targets:
+            # 앞 게시물을 올리는 동안 GAS가 처리했을 수 있어 매번 최신 상태를 읽는다
+            folders = self.drive.list_child_folders(queue_id)
+            folder = next((f for f in folders if f.id == target.id), None)
+            if folder is None:
+                continue
+            try:
+                rep = self.process_folder(
+                    folder,
+                    dry_run=dry_run,
+                    existing_names={f.name for f in folders},
+                    scheduled_slot=slot_label,
+                )
+            except UserActionRequiredError as exc:
+                if exc.reason != PUBLISH_UNKNOWN:
+                    raise
+                unknown = exc  # 이 폴더만 멈추고 나머지는 계속 올린다
+                continue
             reports.append(rep)
+        if unknown:
+            raise unknown
         return reports
 
-    def publish_direct_post(self, post_id: int, dry_run: bool = False) -> PipelineReport:
-        """앱 내에서 직접 작성·예약한 게시물 1건을 합성 및 게시한다."""
+    @_exclusive
+    def publish_direct_post(
+        self, post_id: int, dry_run: bool = False, expected_status: str | None = None
+    ) -> PipelineReport:
+        """앱 내에서 직접 작성·예약한 게시물 1건을 합성 및 게시한다.
+
+        expected_status를 주면 다른 실행을 기다리는 동안 상태가 바뀐 건은 다시 올리지 않는다.
+        """
         if self.direct_post_repo is None:
             raise OlligiError("direct_post_repo가 연결되지 않았습니다.")
         post = self.direct_post_repo.get(post_id)
@@ -585,6 +765,13 @@ class PublishPipeline:
                 ig_media_id=post.get("ig_media_id"),
                 dry_run=dry_run,
                 message="이미 게시 완료된 예약 건입니다.",
+            )
+        if expected_status and post.get("status") != expected_status:
+            return PipelineReport(
+                folder_id=folder_key,
+                folder_name=title,
+                status=JobStatus.PAUSED,
+                message="그사이 게시 상태가 바뀌어 건너뜁니다. 목록에서 상태를 확인해 주세요.",
             )
 
         raw_paths = [Path(p) for p in post.get("media_paths", []) if p and Path(p).exists()]
@@ -610,82 +797,82 @@ class PublishPipeline:
             media_type = MediaType.CAROUSEL if len(imgs) >= 2 else MediaType.IMAGE
             media_paths = imgs
 
-        if not dry_run:
-            self.direct_post_repo.update_status(post_id, DirectPostStatus.PUBLISHING.value)
-
-        work_dir = get_work_dir() / folder_key
-        rendered_dir = work_dir / "_rendered"
-        rendered_dir.mkdir(parents=True, exist_ok=True)
-        tpl_cfg = self.config.template.model_copy(
-            update={
-                "compose_mode": ComposeMode(post.get("compose_mode") or self.config.template.compose_mode.value),
-                "aspect_ratio": post.get("aspect_ratio") or self.config.template.aspect_ratio,
-            }
-        )
-        raw_caption = str(post.get("caption_text") or "").strip()
-        caption_source = CaptionSource.TXT_FILE
-        caption_text = sanitize_and_validate_caption(
-            raw_caption,
-            fixed_hashtags=self.config.ai.fixed_hashtags,
-            footer_text=self.config.ai.footer_text,
-        )
-        if not caption_text and not dry_run:
-            res = self.ai.generate_caption(
-                CaptionRequest(
-                    folder_name=title,
-                    image_paths=media_paths if media_type != MediaType.REELS else [],
-                    language=self.config.ai.language,
-                    tone_prompt=self.config.ai.brand_tone,
-                    fixed_hashtags=self.config.ai.fixed_hashtags,
-                    footer_text=self.config.ai.footer_text,
-                )
-            )
-            caption_text = res.text
-            caption_source = res.provider_used
-
-        headline = str(post.get("headline_text") or "").strip() or derive_headline_from_folder(title)
-        template_source: TemplateSource | None = None
-        rendered_paths: list[Path] = []
-        if media_type == MediaType.REELS:
-            rendered_paths = media_paths
-        else:
-            explicit_tpl = Path(post["template_path"]) if post.get("template_path") else None
-            if explicit_tpl and explicit_tpl.exists():
-                tpl_path = explicit_tpl
-                template_source = TemplateSource.FOLDER
-            else:
-                shared_dir = get_work_dir() / "_shared_templates"
-                aspect = choose_target_aspect(media_paths[0], tpl_cfg.aspect_ratio)
-                tpl_match = resolve_template(
-                    folder_dir=work_dir,
-                    folder_name=title,
-                    aspect_ratio=aspect,
-                    shared_templates_dir=shared_dir if shared_dir.exists() else None,
-                    ai_orchestrator=self.ai if not dry_run else None,
-                    out_dir=rendered_dir,
-                )
-                tpl_path = tpl_match.path
-                template_source = tpl_match.source
-            assets = render_post_images(media_paths, tpl_path, rendered_dir, headline, tpl_cfg)
-            rendered_paths = [a.rendered_path for a in assets]
-
-        if dry_run:
-            return PipelineReport(
-                folder_id=folder_key,
-                folder_name=title,
-                status=JobStatus.READY,
-                media_type=media_type,
-                caption_source=caption_source,
-                template_source=template_source,
-                dry_run=True,
-                message=f"미리보기 준비 완료 ({media_type.value}, {len(rendered_paths)}개)",
-                rendered_paths=rendered_paths,
-                caption_text=caption_text,
-            )
-
         cleanup_handles: list[str] = []
         media_host: MediaHost | None = None
         try:
+            if not dry_run:
+                self.direct_post_repo.update_status(post_id, DirectPostStatus.PUBLISHING.value)
+
+            work_dir = get_work_dir() / folder_key
+            rendered_dir = work_dir / "_rendered"
+            rendered_dir.mkdir(parents=True, exist_ok=True)
+            tpl_cfg = self.config.template.model_copy(
+                update={
+                    "compose_mode": ComposeMode(post.get("compose_mode") or self.config.template.compose_mode.value),
+                    "aspect_ratio": post.get("aspect_ratio") or self.config.template.aspect_ratio,
+                }
+            )
+            raw_caption = str(post.get("caption_text") or "").strip()
+            caption_source = CaptionSource.TXT_FILE
+            caption_text = sanitize_and_validate_caption(
+                raw_caption,
+                fixed_hashtags=self.config.ai.fixed_hashtags,
+                footer_text=self.config.ai.footer_text,
+            )
+            if not caption_text and not dry_run:
+                res = self.ai.generate_caption(
+                    CaptionRequest(
+                        folder_name=title,
+                        image_paths=media_paths if media_type != MediaType.REELS else [],
+                        language=self.config.ai.language,
+                        tone_prompt=self.config.ai.brand_tone,
+                        fixed_hashtags=self.config.ai.fixed_hashtags,
+                        footer_text=self.config.ai.footer_text,
+                    )
+                )
+                caption_text = res.text
+                caption_source = res.provider_used
+
+            headline = str(post.get("headline_text") or "").strip() or derive_headline_from_folder(title)
+            template_source: TemplateSource | None = None
+            rendered_paths: list[Path] = []
+            if media_type == MediaType.REELS:
+                rendered_paths = media_paths
+            else:
+                explicit_tpl = Path(post["template_path"]) if post.get("template_path") else None
+                if explicit_tpl and explicit_tpl.exists():
+                    tpl_path = explicit_tpl
+                    template_source = TemplateSource.FOLDER
+                else:
+                    shared_dir = get_work_dir() / "_shared_templates"
+                    aspect = choose_target_aspect(media_paths[0], tpl_cfg.aspect_ratio)
+                    tpl_match = resolve_template(
+                        folder_dir=work_dir,
+                        folder_name=title,
+                        aspect_ratio=aspect,
+                        shared_templates_dir=shared_dir if shared_dir.exists() else None,
+                        ai_orchestrator=self.ai if not dry_run else None,
+                        out_dir=rendered_dir,
+                    )
+                    tpl_path = tpl_match.path
+                    template_source = tpl_match.source
+                assets = render_post_images(media_paths, tpl_path, rendered_dir, headline, tpl_cfg)
+                rendered_paths = [a.rendered_path for a in assets]
+
+            if dry_run:
+                return PipelineReport(
+                    folder_id=folder_key,
+                    folder_name=title,
+                    status=JobStatus.READY,
+                    media_type=media_type,
+                    caption_source=caption_source,
+                    template_source=template_source,
+                    dry_run=True,
+                    message=f"미리보기 준비 완료 ({media_type.value}, {len(rendered_paths)}개)",
+                    rendered_paths=rendered_paths,
+                    caption_text=caption_text,
+                )
+
             staging_id = self.config.drive.staging_folder_id
             if not staging_id and self.drive and self.drive.is_configured():
                 staging_id = self.drive.find_or_create_folder(self.config.drive.staging_folder_name).id
@@ -710,14 +897,16 @@ class PublishPipeline:
             else:
                 pub_res = meta.publish_single_image(public_urls[0], caption_text)
 
-            now_iso = datetime.now(timezone.utc).isoformat()
-            self.direct_post_repo.update_status(
-                post_id,
-                DirectPostStatus.COMPLETED.value,
-                ig_media_id=pub_res.ig_media_id,
-                ig_permalink=pub_res.permalink,
-                last_error=None,
-                published_at=now_iso,
+            self._after_publish(
+                "로컬 기록",
+                lambda: self.direct_post_repo.update_status(
+                    post_id,
+                    DirectPostStatus.COMPLETED.value,
+                    ig_media_id=pub_res.ig_media_id,
+                    ig_permalink=pub_res.permalink,
+                    last_error=None,
+                    published_at=datetime.now(timezone.utc).isoformat(),
+                ),
             )
 
             # 선택: Google Drive 대기열에 <제목>_완료 백업
@@ -736,12 +925,14 @@ class PublishPipeline:
                         self.sm.build_lock_props(JobStatus.COMPLETED, extra={KEY_IG_MEDIA_ID: pub_res.ig_media_id}),
                     )
                 except Exception as exc:
-                    self.log_repo.add("WARN", "BACKUP", f"Drive 완료 백업 건너뜀 ({title}): {exc}")
+                    message = f"Drive 완료 백업 건너뜀 ({title}): {exc}"
+                    self._after_publish("로그 기록", lambda: self.log_repo.add("WARN", "BACKUP", message))
 
-            self.log_repo.add(
-                "INFO",
-                "DIRECT",
-                f"직접 예약 게시 완료: {title} (ig_media_id={pub_res.ig_media_id})",
+            self._after_publish(
+                "로그 기록",
+                lambda: self.log_repo.add(
+                    "INFO", "DIRECT", f"직접 예약 게시 완료: {title} (ig_media_id={pub_res.ig_media_id})"
+                ),
             )
             return PipelineReport(
                 folder_id=folder_key,
@@ -758,12 +949,16 @@ class PublishPipeline:
             )
         except Exception as exc:
             err = str(exc)
-            self.direct_post_repo.update_status(post_id, DirectPostStatus.FAILED.value, last_error=err)
+            if not dry_run:
+                self.direct_post_repo.update_status(post_id, DirectPostStatus.FAILED.value, last_error=err)
             self.log_repo.add("ERROR", "DIRECT", f"직접 예약 게시 실패 ({title}): {err}")
+            if isinstance(exc, UserActionRequiredError):
+                raise
             return PipelineReport(
                 folder_id=folder_key,
                 folder_name=title,
                 status=JobStatus.FAILED,
+                dry_run=dry_run,
                 message=err,
             )
         finally:

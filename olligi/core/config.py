@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import Literal
 
@@ -78,6 +79,9 @@ def get_updates_dir() -> Path:
     path = get_app_home() / "updates"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+TOKEN_NEVER_EXPIRES = "never"  # AccountProfile.token_expires_at: 만료일이 없는 Page 토큰
 
 
 class InstagramConfig(BaseModel):
@@ -221,8 +225,11 @@ class UpdateConfig(BaseModel):
     install_attempted_version: str = ""
 
 
+CONFIG_VERSION = "1.3"
+
+
 class AppConfig(BaseModel):
-    version: str = "1.2"
+    version: str = CONFIG_VERSION
     active_account_id: str = ""
     accounts: list[AccountProfile] = Field(default_factory=list)
     instagram: InstagramConfig = Field(default_factory=InstagramConfig)
@@ -240,7 +247,7 @@ class AppConfig(BaseModel):
     def ensure_default_account(self) -> AccountProfile:
         if not self.accounts:
             uname = self.instagram.target_username.strip().lstrip("@") or "eueuruaa"
-            default = AccountProfile(id="default", username=uname, label="기본")
+            default = AccountProfile(id="default", username=uname, label="기본", watermark_text=f"@{uname}")
             self.accounts.append(default)
             self.active_account_id = "default"
             return default
@@ -285,8 +292,6 @@ class AppConfig(BaseModel):
             acc = self.ensure_default_account()
         self.active_account_id = acc.id
         self.instagram.target_username = acc.username.lstrip("@")
-        if acc.watermark_text:
-            self.template.watermark_text = acc.watermark_text
         return acc
 
     def remove_account(self, account_id: str) -> bool:
@@ -301,6 +306,23 @@ class AppConfig(BaseModel):
         return True
 
 
+def _move_shared_values_to_accounts(cfg: AppConfig) -> None:
+    """1.2까지 공용 칸에만 저장하던 계정명 · 워터마크를 계정별 값으로 한 번만 옮긴다."""
+    first = cfg.accounts[0]
+    if len(cfg.accounts) == 1 and first.id == "default" and not first.ig_user_id:
+        first.username = cfg.instagram.target_username.strip().lstrip("@") or first.username
+    shared = cfg.template.watermark_text
+    placeholder = TemplateConfig.model_fields["watermark_text"].default
+    resolved: dict[str, str] = {}
+    for acc in cfg.accounts:
+        others = {w for a in cfg.accounts if a.id != acc.id for w in (a.watermark_text, f"@{a.username}")}
+        inherited = f"@{acc.username}" if shared and shared in others | {placeholder} else shared
+        resolved[acc.id] = acc.watermark_text or inherited
+    for acc in cfg.accounts:
+        acc.watermark_text = resolved[acc.id]
+    cfg.version = CONFIG_VERSION
+
+
 def load_config(path: Path | None = None) -> AppConfig:
     """config.json을 로드하고 없으면 기본값을 반환한다."""
     cfg_path = path or get_config_path()
@@ -310,14 +332,27 @@ def load_config(path: Path | None = None) -> AppConfig:
         return cfg
     raw = json.loads(cfg_path.read_text(encoding="utf-8"))
     cfg = AppConfig.model_validate(raw)
+    had_accounts = bool(cfg.accounts)
     cfg.ensure_default_account()
+    if raw.get("version") != CONFIG_VERSION:
+        if not had_accounts:
+            cfg.accounts[0].watermark_text = ""  # 방금 만든 계정의 초기값 대신 공용 값을 옮긴다
+        _move_shared_values_to_accounts(cfg)
     return cfg
+
+
+_SAVE_LOCK = threading.Lock()
 
 
 def save_config(config: AppConfig, path: Path | None = None) -> Path:
     """원자적 파일 쓰기로 config.json을 저장한다."""
     cfg_path = path or get_config_path()
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    with _SAVE_LOCK:  # 토큰 확인 스레드가 먼저 읽은 옛 값으로 방금 저장한 설정을 덮지 않게 한다
+        return _write_config(config, cfg_path)
+
+
+def _write_config(config: AppConfig, cfg_path: Path) -> Path:
     payload = json.dumps(config.model_dump(mode="json"), ensure_ascii=False, indent=2)
     fd, tmp_name = tempfile.mkstemp(prefix="olligi_cfg_", suffix=".tmp", dir=str(cfg_path.parent))
     try:

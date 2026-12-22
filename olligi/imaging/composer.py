@@ -237,8 +237,7 @@ def compose_mode2(
     draw.text((bx + 14, by + 7), badge_text, font=badge_font, fill=(255, 255, 255, 255))
 
     # 좌상단 브랜드 라벨
-    brand = config.watermark_text or "@eueuruaa"
-    draw.text((margin_x, by + 6), brand, font=badge_font, fill=(30, 41, 59, 230))
+    draw.text((margin_x, by + 6), config.watermark_text, font=badge_font, fill=(30, 41, 59, 230))
 
     # 하단 텍스트 박스
     if config.enable_text_overlay and headline.strip():

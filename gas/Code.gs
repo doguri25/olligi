@@ -115,7 +115,7 @@ function executeSingleFolder(folder) {
         olligi_status: 'FAILED',
         olligi_owner: 'gas',
         olligi_lock_until: '',
-        olligi_last_error: String(err).slice(0, 100)
+        olligi_last_error: String(err).slice(0, 35) // 키 + 값이 UTF-8 124바이트를 넘으면 저장되지 않는다
       });
     } catch (e) {}
     setProps({ LAST_RUN_AT: new Date().toISOString(), LAST_RESULT: 'ERR:' + String(err).slice(0, 120) });

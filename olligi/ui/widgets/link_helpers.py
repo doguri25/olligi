@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
 from olligi.core.links import open_link
-from olligi.ui.icons import svg_icon, theme_icon_color
+from olligi.ui.icons import set_themed_icon
 
 
 def make_link_button(label: str, url: str, theme: str = "light") -> QPushButton:
@@ -14,8 +14,7 @@ def make_link_button(label: str, url: str, theme: str = "light") -> QPushButton:
     btn = QPushButton(f" {label}")
     btn.setObjectName("ChipBtn")
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    btn.setIcon(svg_icon("external_link", theme_icon_color(theme, "accent"), 15))
-    btn.setIconSize(QSize(15, 15))
+    set_themed_icon(btn, "external_link", "accent", 15, theme)
     btn.setToolTip(f"발급 페이지 열기: {url}")
     btn.setProperty("link_url", url)
     btn.clicked.connect(lambda _=False, u=url: open_link(u))

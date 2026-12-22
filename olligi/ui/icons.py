@@ -6,9 +6,10 @@ HiDPI(2x) 벡터 아이콘과 그라데이션 브랜드 로고를 제공한다.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtCore import QByteArray, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import QPushButton, QWidget
 
 _WRAP = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
@@ -226,6 +227,21 @@ def svg_pixmap(name: str, color: str = "#334155", size: int = 22) -> QPixmap:
 
 def svg_icon(name: str, color: str = "#334155", size: int = 22) -> QIcon:
     return QIcon(svg_pixmap(name=name, color=color, size=size))
+
+
+def set_themed_icon(btn: QPushButton, name: str, role: str = "default", size: int = 18, theme: str = "light") -> None:
+    """테마가 바뀌면 refresh_themed_icons()가 다시 칠할 수 있게 아이콘 정보를 버튼에 함께 저장한다."""
+    btn.setProperty("themed_icon", [name, role, size])
+    btn.setIcon(svg_icon(name, theme_icon_color(theme, role), size))
+    btn.setIconSize(QSize(size, size))
+
+
+def refresh_themed_icons(root: QWidget, theme: str) -> None:
+    for btn in root.findChildren(QPushButton):
+        spec = btn.property("themed_icon")
+        if spec:
+            name, role, size = spec
+            btn.setIcon(svg_icon(name, theme_icon_color(theme, role), int(size)))
 
 
 def make_brand_pixmap(size: int = 44) -> QPixmap:

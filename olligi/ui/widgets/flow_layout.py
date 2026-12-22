@@ -53,15 +53,24 @@ class FlowLayout(QLayout):
         area = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
         x, y, line_h = area.x(), area.y(), 0
         gap = max(0, self.spacing())
+        line: list[tuple[QLayoutItem, QRect]] = []
+
+        def place_line() -> None:
+            for it, r in line:  # 높이가 다른 버튼 · 글자를 같은 줄에서 세로 가운데로 맞춘다
+                it.setGeometry(r.translated(0, (line_h - r.height()) // 2))
+            line.clear()
+
         for item in self._items:
             if item.isEmpty():
                 continue
             hint = item.sizeHint()
             w = max(min(hint.width(), area.width()), item.minimumSize().width())
             if x > area.x() and x + w > area.right() + 1:
+                place_line()
                 x, y, line_h = area.x(), y + line_h + gap, 0
             if apply:
-                item.setGeometry(QRect(QPoint(x, y), QSize(w, hint.height())))
+                line.append((item, QRect(QPoint(x, y), QSize(w, hint.height()))))
             x += w + gap
             line_h = max(line_h, hint.height())
+        place_line()
         return y + line_h - rect.y() + m.bottom()

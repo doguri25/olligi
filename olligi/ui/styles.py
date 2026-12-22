@@ -147,10 +147,12 @@ def get_stylesheet(theme: str = "light") -> str:
     font_family = _os_font_family()
     svgs = _ensure_control_svgs(theme)
     return f"""
-QMainWindow, QWidget {{
+QWidget {{
     font-family: {font_family};
     font-size: 15px;
     color: {t["text"]};
+}}
+QMainWindow {{
     background-color: {t["bg"]};
 }}
 
@@ -183,7 +185,7 @@ QMainWindow, QWidget {{
 }}
 QPushButton#NavBtn {{
     text-align: left;
-    padding: 13px 16px;
+    padding: 0px 16px;
     min-height: 46px;
     border-radius: 12px;
     border: none;
@@ -293,7 +295,7 @@ QPushButton#PrimaryBtn {{
     color: #ffffff;
     border: none;
     border-radius: 12px;
-    padding: 12px 22px;
+    padding: 0px 20px;
     min-height: 44px;
     font-size: 15px;
     font-weight: 700;
@@ -306,7 +308,7 @@ QPushButton#HeroBtn {{
     color: #4338ca;
     border: none;
     border-radius: 12px;
-    padding: 12px 22px;
+    padding: 0px 20px;
     min-height: 44px;
     font-size: 15px;
     font-weight: 700;
@@ -317,9 +319,9 @@ QPushButton#HeroBtn:hover {{
 QPushButton#HeroGhostBtn {{
     background-color: rgba(255, 255, 255, 0.20);
     color: #ffffff;
-    border: 1.5px solid rgba(255, 255, 255, 0.38);
+    border: none;
     border-radius: 12px;
-    padding: 11px 18px;
+    padding: 0px 18px;
     min-height: 44px;
     font-size: 15px;
     font-weight: 600;
@@ -332,7 +334,7 @@ QPushButton#SecondaryBtn {{
     color: {t["text"]};
     border: 1.5px solid {t["border_strong"]};
     border-radius: 11px;
-    padding: 10px 18px;
+    padding: 0px 16px;
     min-height: 42px;
     font-size: 14.5px;
     font-weight: 600;
@@ -345,7 +347,7 @@ QPushButton#DangerBtn {{
     color: {t["err_fg"]};
     border: 1.5px solid transparent;
     border-radius: 11px;
-    padding: 10px 18px;
+    padding: 0px 16px;
     min-height: 42px;
     font-size: 14.5px;
     font-weight: 600;
@@ -355,8 +357,8 @@ QPushButton#ChipBtn, QPushButton#DayChip {{
     color: {t["chip_fg"]};
     border: 1.5px solid {t["border"]};
     border-radius: 16px;
-    padding: 8px 15px;
-    min-height: 36px;
+    padding: 0px 14px;
+    min-height: 34px;
     font-size: 14px;
     font-weight: 600;
 }}
@@ -368,6 +370,14 @@ QPushButton#DayChip:checked {{
     color: {t["chip_active_fg"]};
     border-color: {t["chip_active_bg"]};
 }}
+QPushButton#PrimaryBtn:disabled, QPushButton#SecondaryBtn:disabled, QPushButton#DangerBtn:disabled, QPushButton#ChipBtn:disabled {{
+    background: {t["chip_bg"]};
+    color: {t["text_muted"]};
+    border-color: {t["border"]};
+}}
+QPushButton#PrimaryBtn:disabled {{
+    background: {t["border_strong"]};
+}}
 
 /* 입력 폼 */
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit, QDateEdit {{
@@ -375,7 +385,7 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit, QDateEdit {{
     color: {t["text"]};
     border: 1.5px solid {t["border_strong"]};
     border-radius: 10px;
-    padding: 9px 12px;
+    padding: 0px 12px;
     min-height: 40px;
     font-size: 15px;
     selection-background-color: #6366f1;
@@ -397,7 +407,7 @@ QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBo
 
 /* macOS 스타일 드롭다운 (QComboBox) & 팝오버 리스트 */
 QComboBox {{
-    padding: 8px 40px 8px 14px;
+    padding: 0px 40px 0px 14px;
     border-radius: 10px;
 }}
 QComboBox:hover {{
@@ -531,6 +541,14 @@ QDialog, QMessageBox, QWizard {{
     background-color: {t["bg"]};
     color: {t["text"]};
 }}
+QWizard > QWidget > QFrame, QWizard > QFrame {{
+    background-color: {t["bg"]};
+    border: none;
+}}
+/* QWizard의 구분선은 팔레트 Base 색 줄을 함께 그려 다크 테마에서 흰 줄이 된다. */
+QWizard > QWidget > .QWidget {{
+    background-color: {t["bg"]};
+}}
 QMessageBox QLabel {{
     font-size: 15px;
     color: {t["text"]};
@@ -626,6 +644,13 @@ QFrame#InstaPreviewCard {{
     border-radius: 18px;
 }}
 
+QLabel#PreviewBox {{
+    background-color: {t["surface"]};
+    border: 1px solid {t["border"]};
+    border-radius: 10px;
+    color: {t["text_muted"]};
+}}
+
 /* 테이블 */
 QTableWidget {{
     background-color: {t["surface"]};
@@ -650,6 +675,10 @@ QHeaderView::section {{
     color: {t["text_muted"]};
     font-size: 13px;
 }}
+QTableCornerButton::section {{
+    background-color: {t["table_head"]};
+    border: none;
+}}
 
 /* 탭 */
 QTabWidget::pane {{
@@ -658,14 +687,19 @@ QTabWidget::pane {{
     border-radius: 14px;
     padding: 14px;
 }}
+QTabBar QToolButton {{
+    background-color: {t["surface_alt"]};
+    border: 1px solid {t["border"]};
+    border-radius: 6px;
+}}
 QTabBar::tab {{
-    padding: 11px 18px;
+    padding: 11px 10px;
     font-size: 14.5px;
     background: transparent;
     color: {t["text_muted"]};
     font-weight: 600;
     border-bottom: 2.5px solid transparent;
-    margin-right: 6px;
+    margin-right: 4px;
 }}
 QTabBar::tab:selected {{
     color: {t["nav_active_fg"]};
@@ -687,7 +721,20 @@ QScrollBar::handle:vertical {{
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0px;
 }}
-QScrollArea {{
+QScrollBar:horizontal {{
+    background: transparent;
+    height: 9px;
+    margin: 2px;
+}}
+QScrollBar::handle:horizontal {{
+    background: {t["scroll_handle"]};
+    border-radius: 4px;
+    min-width: 28px;
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+    width: 0px;
+}}
+QScrollArea, QScrollArea > QWidget > QWidget {{
     border: none;
     background: transparent;
 }}

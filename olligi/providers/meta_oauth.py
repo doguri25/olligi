@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
+from olligi.core.config import TOKEN_NEVER_EXPIRES
 from olligi.providers.base import OlligiError
 from olligi.providers.meta_graph import (
     MetaGraphClient,
@@ -214,6 +215,25 @@ def resolve_meta_accounts_from_token(
         if diag:
             msg += f"\n\n[진단 정보] {diag}"
         raise OlligiError(msg)
+
+    # 장기 사용자 토큰에서 나온 Page 토큰은 만료일이 없다. 게시 권한이 확인될 때만 이 토큰으로 저장한다.
+    for acc in accounts:
+        page_token = str(acc.pop("page_token", "") or "")
+        if not (exchanged and page_token):
+            continue
+        page_client = MetaGraphClient(
+            access_token=page_token,
+            ig_user_id=acc["ig_user_id"],
+            api_version=api_version,
+            http_client=http_client,
+            max_retries=1,
+        )
+        if page_client.can_publish():
+            acc["access_token"] = page_client.access_token
+            acc["expires_at"] = TOKEN_NEVER_EXPIRES
+        else:
+            acc["access_token"] = active_token
+            acc["expires_at"] = expires_at
     return {
         "access_token": active_token,
         "app_id": app_id.strip(),
@@ -327,7 +347,13 @@ class MetaOAuthLocalFlow:
                 self.wfile.write(body)
                 done_event.set()
 
-        server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
+        except OSError as exc:
+            raise OlligiError(
+                f"로그인 응답을 받을 포트({port})를 다른 프로그램이 쓰고 있습니다. "
+                "진행 중인 다른 로그인 창이나 프로그램을 닫고 다시 시도해 주세요."
+            ) from exc
         actual_port = server.server_address[1]
         redirect_uri = f"http://localhost:{actual_port}/callback"
         thread = threading.Thread(target=server.serve_forever, daemon=True)

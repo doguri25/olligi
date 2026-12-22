@@ -6,7 +6,7 @@ import io
 import json
 import mimetypes
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from olligi.core.models import DriveFile, DriveFolder
 from olligi.providers.base import ProviderUnavailableError
@@ -49,6 +49,7 @@ class GoogleDriveClient:
         self.client_config_json = client_config_json
         self.token_json = token_json
         self._service: Any = None
+        self.auth_failed = False
 
     def is_configured(self) -> bool:
         return bool(self.token_json)
@@ -68,10 +69,29 @@ class GoogleDriveClient:
         info = json.loads(self.token_json)
         creds = Credentials.from_authorized_user_info(info, DRIVE_SCOPES)
         if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
+            self._guard_auth(lambda: creds.refresh(Request()))
             self.token_json = creds.to_json()
         self._service = build("drive", "v3", credentials=creds, cache_discovery=False)
         return self._service
+
+    def _guard_auth(self, call: Callable[[], Any]) -> Any:
+        """로그인이 만료 · 해제된 경우의 SDK 예외를 다시 연결하라는 안내로 바꾼다."""
+        from google.auth.exceptions import RefreshError
+
+        try:
+            result = call()
+        except RefreshError as exc:
+            self.auth_failed = True
+            raise ProviderUnavailableError(
+                "Google Drive 로그인이 만료되었거나 해제되었습니다. "
+                "설정의 Google Drive 탭에서 다시 연결해 주세요."
+            ) from exc
+        self.auth_failed = False
+        return result
+
+    def _run(self, request: Any, retries: int = 3) -> Any:
+        """API 요청 실행. 생성 요청은 재시도하면 중복될 수 있어 retries=0으로 부른다."""
+        return self._guard_auth(lambda: request.execute(num_retries=retries))
 
     def run_oauth_login(self, client_config_json: str, timeout_seconds: int | None = OAUTH_TIMEOUT_SECONDS) -> str:
         """로컬 브라우저 OAuth Desktop 인증을 수행하고 token JSON 문자열을 반환한다."""
@@ -90,18 +110,18 @@ class GoogleDriveClient:
         self.client_config_json = client_config_json
         self.token_json = creds.to_json()
         self._service = None
+        self.auth_failed = False
         return self.token_json
 
     def find_or_create_folder(self, name: str, parent_id: str | None = None) -> DriveFolder:
         svc = self._get_service()
-        safe_name = name.replace("'", "\\'")
+        safe_name = name.replace("\\", "\\\\").replace("'", "\\'")
         q_parts = [f"name = '{safe_name}'", f"mimeType = '{DRIVE_FOLDER_MIME}'", "trashed = false"]
         if parent_id:
             q_parts.append(f"'{parent_id}' in parents")
-        res = (
+        res = self._run(
             svc.files()
             .list(q=" and ".join(q_parts), fields="files(id, name, createdTime, modifiedTime, appProperties)", pageSize=10)
-            .execute()
         )
         files = res.get("files", [])
         if files:
@@ -116,10 +136,10 @@ class GoogleDriveClient:
         meta: dict[str, Any] = {"name": name, "mimeType": DRIVE_FOLDER_MIME}
         if parent_id:
             meta["parents"] = [parent_id]
-        created = (
+        created = self._run(
             svc.files()
-            .create(body=meta, fields="id, name, createdTime, modifiedTime, appProperties")
-            .execute()
+            .create(body=meta, fields="id, name, createdTime, modifiedTime, appProperties"),
+            retries=0,
         )
         return DriveFolder(
             id=created["id"],
@@ -135,7 +155,7 @@ class GoogleDriveClient:
         folders: list[DriveFolder] = []
         page_token: str | None = None
         while True:
-            res = (
+            res = self._run(
                 svc.files()
                 .list(
                     q=q,
@@ -143,7 +163,6 @@ class GoogleDriveClient:
                     pageSize=100,
                     pageToken=page_token,
                 )
-                .execute()
             )
             for f in res.get("files", []):
                 folders.append(
@@ -166,7 +185,7 @@ class GoogleDriveClient:
         items: list[DriveFile] = []
         page_token: str | None = None
         while True:
-            res = (
+            res = self._run(
                 svc.files()
                 .list(
                     q=q,
@@ -174,7 +193,6 @@ class GoogleDriveClient:
                     pageSize=100,
                     pageToken=page_token,
                 )
-                .execute()
             )
             for f in res.get("files", []):
                 items.append(
@@ -203,7 +221,7 @@ class GoogleDriveClient:
             downloader = MediaIoBaseDownload(fh, request)
             done = False
             while not done:
-                _, done = downloader.next_chunk()
+                _, done = self._guard_auth(lambda: downloader.next_chunk(num_retries=3))
         return dest_path
 
     def upload_file(
@@ -220,10 +238,10 @@ class GoogleDriveClient:
         mime = mime_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
         media = MediaFileUpload(str(local_path), mimetype=mime, resumable=True)
         meta = {"name": name, "parents": [parent_id]}
-        f = (
+        f = self._run(
             svc.files()
-            .create(body=meta, media_body=media, fields="id, name, mimeType, size, createdTime, modifiedTime, parents")
-            .execute()
+            .create(body=meta, media_body=media, fields="id, name, mimeType, size, createdTime, modifiedTime, parents"),
+            retries=0,
         )
         return DriveFile(
             id=f["id"],
@@ -237,40 +255,39 @@ class GoogleDriveClient:
 
     def update_app_properties(self, file_id: str, props: dict[str, str]) -> dict[str, str]:
         svc = self._get_service()
-        res = (
+        res = self._run(
             svc.files()
             .update(fileId=file_id, body={"appProperties": props}, fields="id, appProperties")
-            .execute()
         )
         return res.get("appProperties", {}) or {}
 
     def rename_file(self, file_id: str, new_name: str) -> str:
         svc = self._get_service()
-        res = svc.files().update(fileId=file_id, body={"name": new_name}, fields="id, name").execute()
+        res = self._run(svc.files().update(fileId=file_id, body={"name": new_name}, fields="id, name"))
         return res.get("name", new_name)
 
     def grant_anyone_reader(self, file_id: str) -> str:
         svc = self._get_service()
-        res = (
+        res = self._run(
             svc.permissions()
-            .create(fileId=file_id, body={"type": "anyone", "role": "reader"}, fields="id")
-            .execute()
+            .create(fileId=file_id, body={"type": "anyone", "role": "reader"}, fields="id"),
+            retries=0,
         )
         return str(res["id"])
 
     def revoke_anyone_permissions(self, file_id: str) -> None:
         svc = self._get_service()
         try:
-            perms = svc.permissions().list(fileId=file_id, fields="permissions(id, type)").execute()
+            perms = self._run(svc.permissions().list(fileId=file_id, fields="permissions(id, type)"))
             for p in perms.get("permissions", []):
                 if p.get("type") == "anyone":
-                    svc.permissions().delete(fileId=file_id, permissionId=p["id"]).execute()
+                    self._run(svc.permissions().delete(fileId=file_id, permissionId=p["id"]))
         except Exception:
             pass
 
     def delete_file(self, file_id: str) -> None:
         svc = self._get_service()
         try:
-            svc.files().delete(fileId=file_id).execute()
+            self._run(svc.files().delete(fileId=file_id))
         except Exception:
             pass

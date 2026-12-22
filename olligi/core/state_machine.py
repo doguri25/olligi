@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 from olligi.core.models import DriveFolder, JobStatus
@@ -13,7 +14,6 @@ KEY_LOCK_UNTIL = "olligi_lock_until"
 KEY_IG_MEDIA_ID = "olligi_ig_media_id"
 KEY_RETRY_COUNT = "olligi_retry_count"
 KEY_LAST_ERROR = "olligi_last_error"
-KEY_RENDERED_IDS = "olligi_rendered_ids"
 KEY_CAPTION_FILE_ID = "olligi_caption_file_id"
 
 LEGACY_IG_MEDIA_ID_KEY = "autoinsta_ig_media_id"
@@ -61,7 +61,10 @@ class FolderStateMachine:
         self.max_retries = max_retries
 
     def is_completed_name(self, folder_name: str) -> bool:
-        return bool(self.completed_suffix) and folder_name.endswith(self.completed_suffix)
+        # 이름이 겹치면 make_completed_name이 '_완료_2'처럼 번호를 붙인다
+        return bool(self.completed_suffix) and bool(
+            re.search(rf"{re.escape(self.completed_suffix)}(_\d+)?$", folder_name)
+        )
 
     def is_ignored_name(self, folder_name: str) -> bool:
         return bool(self.ignore_suffix) and folder_name.endswith(self.ignore_suffix)

@@ -24,11 +24,11 @@ class JobRepository:
         original_name: str,
         current_name: str,
         status: str,
-        media_type: str = "IMAGE",
+        media_type: str | None = None,
         caption_source: str | None = None,
         caption_text: str | None = None,
         template_source: str | None = None,
-        compose_mode: str = "MODE_1",
+        compose_mode: str | None = None,
         ig_media_id: str | None = None,
         ig_permalink: str | None = None,
         retry_count: int = 0,
@@ -49,11 +49,11 @@ class JobRepository:
                 conn.execute(
                     """
                     UPDATE jobs SET
-                        current_name = ?, status = ?, media_type = ?,
+                        current_name = ?, status = ?, media_type = COALESCE(?, media_type),
                         caption_source = COALESCE(?, caption_source),
                         caption_text = COALESCE(?, caption_text),
                         template_source = COALESCE(?, template_source),
-                        compose_mode = ?,
+                        compose_mode = COALESCE(?, compose_mode),
                         ig_media_id = COALESCE(?, ig_media_id),
                         ig_permalink = COALESCE(?, ig_permalink),
                         retry_count = ?,
@@ -98,11 +98,11 @@ class JobRepository:
                         original_name,
                         current_name,
                         status,
-                        media_type,
+                        media_type or "IMAGE",
                         caption_source,
                         caption_text,
                         template_source,
-                        compose_mode,
+                        compose_mode or "MODE_1",
                         ig_media_id,
                         ig_permalink,
                         retry_count,
@@ -196,42 +196,6 @@ class LogRepository:
                 f"SELECT * FROM publish_logs {where} ORDER BY id DESC LIMIT ?", params
             ).fetchall()
             return [dict(r) for r in rows]
-
-
-class TokenStateRepository:
-    def __init__(self, db: Database) -> None:
-        self.db = db
-
-    def upsert(
-        self,
-        provider: str,
-        status: str,
-        account_label: str | None = None,
-        issued_at: str | None = None,
-        expires_at: str | None = None,
-    ) -> None:
-        with self.db.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO token_state (provider, account_label, issued_at, expires_at, last_verified_at, status)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(provider) DO UPDATE SET
-                    account_label = COALESCE(excluded.account_label, account_label),
-                    issued_at = COALESCE(excluded.issued_at, issued_at),
-                    expires_at = COALESCE(excluded.expires_at, expires_at),
-                    last_verified_at = excluded.last_verified_at,
-                    status = excluded.status
-                """,
-                (provider, account_label, issued_at, expires_at, _utc_now(), status),
-            )
-            conn.commit()
-
-    def get(self, provider: str) -> dict[str, Any] | None:
-        with self.db.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM token_state WHERE provider = ?", (provider,)
-            ).fetchone()
-            return dict(row) if row else None
 
 
 class DirectPostRepository:
@@ -330,6 +294,29 @@ class DirectPostRepository:
                 "SELECT COUNT(*) AS cnt FROM direct_posts WHERE status = 'COMPLETED'"
             ).fetchone()
             return int(row["cnt"]) if row else 0
+
+    def fail_missed(self, before_iso: str, message: str) -> int:
+        """예약 시각이 before_iso보다 이른데도 아직 SCHEDULED인 건을 실패로 표시한다."""
+        with self.db.connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE direct_posts SET status = 'FAILED', last_error = ?, updated_at = ?
+                WHERE status = 'SCHEDULED' AND datetime(scheduled_at) < datetime(?)
+                """,
+                (message, _utc_now(), before_iso),
+            )
+            conn.commit()
+            return cur.rowcount
+
+    def fail_interrupted(self, message: str) -> int:
+        """게시 도중 앱이 꺼져 PUBLISHING에 멈춘 건을 실패로 표시한다 (앱 시작 시에만 호출)."""
+        with self.db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE direct_posts SET status = 'FAILED', last_error = ?, updated_at = ? WHERE status = 'PUBLISHING'",
+                (message, _utc_now()),
+            )
+            conn.commit()
+            return cur.rowcount
 
     def update_status(
         self,

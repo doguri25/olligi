@@ -46,9 +46,17 @@ def polish_message_box(box: QMessageBox) -> None:
         QMessageBox.ButtonRole.YesRole,
         QMessageBox.ButtonRole.ApplyRole,
     )
+    labels = {
+        QMessageBox.StandardButton.Ok: "확인",
+        QMessageBox.StandardButton.Cancel: "취소",
+        QMessageBox.StandardButton.Yes: "예",
+        QMessageBox.StandardButton.No: "아니요",
+    }
     for btn in box.buttons():
         if not isinstance(btn, QPushButton):
             continue
+        if (label := labels.get(box.standardButton(btn))) is not None:
+            btn.setText(label)
         cur_name = btn.objectName()
         if cur_name and not cur_name.startswith(("__qt__", "qt_")):
             continue

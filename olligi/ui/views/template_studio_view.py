@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PIL import Image, ImageDraw
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -24,7 +24,7 @@ from olligi.core.config import TemplateConfig, get_work_dir
 from olligi.core.models import ComposeMode
 from olligi.imaging.composer import render_post_images
 from olligi.providers.ai_orchestrator import create_builtin_minimal_frame
-from olligi.ui.icons import svg_icon
+from olligi.ui.icons import set_themed_icon
 
 
 class TemplateStudioView(QWidget):
@@ -33,6 +33,8 @@ class TemplateStudioView(QWidget):
         self.ctx = ctx
         self._sample_photo: Path | None = None
         self._sample_template: Path | None = None
+        self._account_watermark = ""
+        theme = ctx.config.ui.theme
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 22)
@@ -55,24 +57,21 @@ class TemplateStudioView(QWidget):
         self.aspect_combo.addItems(["4:5", "1:1", "1.91:1"])
 
         self.headline_input = QLineEdit("오늘의 기록 · 올리기도우미 테스트")
-        self.watermark_input = QLineEdit(ctx.config.template.watermark_text)
+        self.watermark_input = QLineEdit()
         self.chk_text = QCheckBox("텍스트 오버레이 표시")
         self.chk_text.setChecked(ctx.config.template.enable_text_overlay)
 
         btn_pick_photo = QPushButton("  샘플 사진 선택…")
         btn_pick_photo.setObjectName("SecondaryBtn")
-        btn_pick_photo.setIcon(svg_icon("photo", "#4f46e5", 18))
-        btn_pick_photo.setIconSize(QSize(18, 18))
+        set_themed_icon(btn_pick_photo, "photo", "accent", theme=theme)
         btn_pick_photo.clicked.connect(self._pick_photo)
         btn_pick_tpl = QPushButton("  템플릿 PNG 선택…")
         btn_pick_tpl.setObjectName("SecondaryBtn")
-        btn_pick_tpl.setIcon(svg_icon("studio", "#4f46e5", 18))
-        btn_pick_tpl.setIconSize(QSize(18, 18))
+        set_themed_icon(btn_pick_tpl, "studio", "accent", theme=theme)
         btn_pick_tpl.clicked.connect(self._pick_template)
         btn_preview = QPushButton("  합성 미리보기 생성")
         btn_preview.setObjectName("PrimaryBtn")
-        btn_preview.setIcon(svg_icon("sparkles", "#ffffff", 18))
-        btn_preview.setIconSize(QSize(18, 18))
+        set_themed_icon(btn_preview, "sparkles", "on_primary", theme=theme)
         btn_preview.clicked.connect(self.render_preview)
 
         controls.addWidget(QLabel("합성 모드"))
@@ -92,13 +91,19 @@ class TemplateStudioView(QWidget):
         self.preview_label = QLabel("미리보기 생성 버튼을 눌러 확인하세요.")
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_label.setMinimumSize(380, 460)
-        self.preview_label.setStyleSheet(
-            "background:#ffffff;border:1px solid #e4e4e7;border-radius:10px;color:#64748b;"
-        )
+        self.preview_label.setObjectName("PreviewBox")
 
         body.addLayout(controls, 1)
         body.addWidget(self.preview_label, 2)
         root.addLayout(body, 1)
+        self.refresh()
+
+    def refresh(self) -> None:
+        """활성 계정이 바뀌면 워터마크 칸을 그 계정 값으로 바꾼다 (직접 고친 값은 계정이 그대로면 유지)."""
+        wm = self.ctx.get_active_account().watermark_text
+        if wm != self._account_watermark:
+            self._account_watermark = wm
+            self.watermark_input.setText(wm)
 
     def _pick_photo(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "샘플 사진 선택", "", "Images (*.png *.jpg *.jpeg *.webp)")
@@ -141,7 +146,11 @@ class TemplateStudioView(QWidget):
             watermark_opacity=self.ctx.config.template.watermark_opacity,
             custom_font_path=self.ctx.config.template.custom_font_path,
         )
-        assets = render_post_images([photo], tpl, out_dir, self.headline_input.text(), cfg)
+        try:
+            assets = render_post_images([photo], tpl, out_dir, self.headline_input.text(), cfg)
+        except Exception as exc:
+            self.preview_label.setText(f"미리보기를 만들지 못했습니다.\n{exc}")
+            return
         if assets:
             pix = QPixmap(str(assets[0].rendered_path))
             self.preview_label.setPixmap(

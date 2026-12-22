@@ -10,7 +10,14 @@ from typing import Any, Callable
 import httpx
 
 from olligi.core.models import MediaType, PublishResult
-from olligi.providers.base import OlligiError, RateLimitError, TokenExpiredError
+from olligi.providers.base import (
+    PUBLISH_UNKNOWN,
+    PUBLISH_UNKNOWN_MESSAGE,
+    OlligiError,
+    RateLimitError,
+    TokenExpiredError,
+    UserActionRequiredError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +105,7 @@ class MetaGraphClient:
             req_data.setdefault("access_token", self.access_token)
 
         last_err: Exception | None = None
+        lost: Exception | None = None  # 응답을 못 받은 시도. 뒤 시도가 거부돼도 앞 요청은 처리됐을 수 있다
         for attempt in range(self.max_retries):
             try:
                 if self._client is not None:
@@ -118,28 +126,28 @@ class MetaGraphClient:
                     if attempt < self.max_retries - 1:
                         self._sleep(wait)
                         continue
-                    raise last_err
+                    raise last_err from lost
 
                 err = payload.get("error") if isinstance(payload, dict) else None
                 if err:
                     code = int(err.get("code", 0) or 0)
                     msg = str(err.get("message", "Meta Graph API error"))
                     if code in TOKEN_EXPIRED_CODES:
-                        raise TokenExpiredError(f"Meta 토큰 만료/무효 (코드 {code}): {msg}")
+                        raise TokenExpiredError(f"Meta 토큰 만료/무효 (코드 {code}): {msg}") from lost
                     if code in RATE_LIMIT_CODES:
                         wait = [60.0, 180.0, 600.0][min(attempt, 2)]
                         last_err = RateLimitError(f"Meta Rate Limit (코드 {code}): {msg}")
                         if attempt < self.max_retries - 1:
                             self._sleep(wait)
                             continue
-                        raise last_err
+                        raise last_err from lost
                     if code in TRANSIENT_MEDIA_CODES and attempt < self.max_retries - 1:
                         self._sleep(15.0 * (attempt + 1))
                         continue
                     raise OlligiError(f"Meta Graph API 오류 (코드 {code}): {msg}")
 
                 if resp.status_code >= 500:
-                    last_err = OlligiError(f"Meta 서버 일시 오류 (HTTP {resp.status_code})")
+                    last_err = lost = OlligiError(f"Meta 서버 일시 오류 (HTTP {resp.status_code})")
                     if attempt < self.max_retries - 1:
                         self._sleep([10.0, 30.0, 90.0][min(attempt, 2)])
                         continue
@@ -152,7 +160,7 @@ class MetaGraphClient:
             except (TokenExpiredError,):
                 raise
             except (httpx.TransportError, httpx.TimeoutException) as exc:
-                last_err = OlligiError(f"Meta API 네트워크 오류: {exc}")
+                last_err = lost = OlligiError(f"Meta API 네트워크 오류: {exc}")
                 if attempt < self.max_retries - 1:
                     self._sleep([5.0, 15.0, 45.0][min(attempt, 2)])
                     continue
@@ -221,7 +229,9 @@ class MetaGraphClient:
                 logger.debug("Meta probe error (%s): %s", path, exc)
                 return None
 
-        def _add_ig(ig: dict[str, Any] | None, page_id: str = "", page_name: str = "") -> None:
+        def _add_ig(
+            ig: dict[str, Any] | None, page_id: str = "", page_name: str = "", page_token: str = ""
+        ) -> None:
             if not isinstance(ig, dict):
                 return
             ig_id = str(ig.get("user_id") or ig.get("id") or "").strip()
@@ -237,6 +247,7 @@ class MetaGraphClient:
                     "name": str(ig.get("name", "")),
                     "followers_count": int(ig.get("followers_count", 0) or 0),
                     "profile_picture_url": str(ig.get("profile_picture_url", "")),
+                    "page_token": page_token,
                 }
             )
 
@@ -244,8 +255,9 @@ class MetaGraphClient:
             before = len(accounts)
             pid = str(page.get("id", ""))
             pname = str(page.get("name", ""))
-            _add_ig(page.get("instagram_business_account"), page_id=pid, page_name=pname)
-            _add_ig(page.get("connected_instagram_account"), page_id=pid, page_name=pname)
+            ptok = str(page.get("access_token") or "")
+            _add_ig(page.get("instagram_business_account"), page_id=pid, page_name=pname, page_token=ptok)
+            _add_ig(page.get("connected_instagram_account"), page_id=pid, page_name=pname, page_token=ptok)
             return len(accounts) > before
 
         def _inspect_page(page: dict[str, Any] | None) -> None:
@@ -275,7 +287,7 @@ class MetaGraphClient:
             )
             if isinstance(ig_list, dict):
                 for item in ig_list.get("data", []) or []:
-                    _add_ig(item, page_id=pid, page_name=pname)
+                    _add_ig(item, page_id=pid, page_name=pname, page_token=str(page.get("access_token") or ""))
 
         def _fetch_ig_node(
             node_id: str,
@@ -539,6 +551,19 @@ class MetaGraphClient:
             base_url_override="https://graph.instagram.com",
         )
 
+    def refresh_ig_long_lived_token(self) -> dict[str, Any]:
+        """Instagram Login 장기 토큰을 60일 연장한다 (발급 24시간 뒤부터 가능, App Secret 불필요)."""
+        return self._request(
+            "GET",
+            "refresh_access_token",
+            params={"grant_type": "ig_refresh_token"},
+            base_url_override="https://graph.instagram.com",
+        )
+
+    def can_publish(self) -> bool:
+        """게시 권한이 필요한 읽기 전용 엔드포인트로 이 토큰의 게시 가능 여부를 확인한다."""
+        return self._try_get(f"{self.ig_user_id}/content_publishing_limit", ignore_token_error=True) is not None
+
     def discover_ig_account(self, preferred_username: str = "eueuruaa") -> dict[str, str]:
         """연결된 Facebook Page들 중 Instagram Business Account를 자동 탐색한다."""
         items = self.discover_all_ig_accounts()
@@ -605,10 +630,21 @@ class MetaGraphClient:
             self._sleep(poll_interval)
 
     def _publish_container(self, creation_id: str, media_type: MediaType) -> PublishResult:
-        pub = self._request("POST", f"{self.ig_user_id}/media_publish", data={"creation_id": creation_id})
-        ig_media_id = str(pub.get("id", ""))
-        if not ig_media_id:
-            raise OlligiError(f"media_publish 응답에 id가 없습니다: {pub}")
+        try:
+            pub = self._request("POST", f"{self.ig_user_id}/media_publish", data={"creation_id": creation_id})
+            ig_media_id = str(pub.get("id", ""))
+            if not ig_media_id:
+                raise OlligiError(f"media_publish 응답에 id가 없습니다: {pub}")
+        except OlligiError as exc:
+            # 응답만 놓치고 실제로는 게시됐을 수 있다. 실패로 두면 다음 실행 때 중복 게시된다.
+            state = self._try_get(creation_id, params={"fields": "status_code"}, ignore_token_error=True) or {}
+            code = str(state.get("status_code", "")).upper()
+            if code == "PUBLISHED":
+                return PublishResult(ig_media_id=creation_id, media_type=media_type, creation_id=creation_id)
+            rejected = isinstance(exc, (TokenExpiredError, RateLimitError)) and exc.__cause__ is None
+            if not code and not rejected:
+                raise UserActionRequiredError(PUBLISH_UNKNOWN_MESSAGE, reason=PUBLISH_UNKNOWN) from exc
+            raise
         permalink: str | None = None
         try:
             info = self._request("GET", ig_media_id, params={"fields": "permalink"})

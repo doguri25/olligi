@@ -4,6 +4,12 @@
 var COMPLETED_SUFFIX_DEFAULT = '_완료';
 var IGNORE_SUFFIX_DEFAULT = '_보류';
 
+/** 이름이 겹치면 '_완료_2'처럼 번호가 붙으므로 함께 완료로 본다. */
+function isCompletedName(name, suffix) {
+  var i = name.lastIndexOf(suffix);
+  return !!suffix && i >= 0 && /^(_\d+)?$/.test(name.slice(i + suffix.length));
+}
+
 function getDriveAppProperties(fileId) {
   var meta = Drive.Files.get(fileId, { fields: 'id,name,appProperties' });
   return meta.appProperties || {};
@@ -25,7 +31,7 @@ function listPendingFolders(queueFolderId) {
     var f = iter.next();
     var name = f.getName();
     existingNames[name] = true;
-    if (name.endsWith(completedSuffix) || name.endsWith(ignoreSuffix)) continue;
+    if (isCompletedName(name, completedSuffix) || name.endsWith(ignoreSuffix)) continue;
 
     var props = {};
     try {
@@ -38,7 +44,10 @@ function listPendingFolders(queueFolderId) {
       renameFolderCompleted(f, completedSuffix, existingNames);
       continue;
     }
-    if (props.olligi_status === 'PUBLISHING' || props.olligi_status === 'PREPARING') {
+    // 게시 도중 끊긴 폴더는 이미 올라갔을 수 있다. PC 앱이 확인을 요청하도록 두고 여기서는 다시 올리지 않는다.
+    if (props.olligi_status === 'PUBLISHING') continue;
+    if (props.olligi_status === 'PAUSED' && props.olligi_last_error === 'PUBLISH_UNKNOWN') continue;
+    if (props.olligi_status === 'PREPARING') {
       if (props.olligi_lock_until && new Date(props.olligi_lock_until).getTime() > Date.now()) {
         continue;
       }
@@ -52,7 +61,7 @@ function listPendingFolders(queueFolderId) {
 
 function renameFolderCompleted(folder, suffix, existingNames) {
   var current = folder.getName();
-  if (current.endsWith(suffix)) return current;
+  if (isCompletedName(current, suffix)) return current;
   var candidate = current + suffix;
   var idx = 2;
   while (existingNames && existingNames[candidate]) {

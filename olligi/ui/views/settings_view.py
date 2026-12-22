@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -33,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from olligi.app_context import AppContext
+from olligi.core.config import AccountProfile
 from olligi.browser.chrome_manager import install_builtin_browser, is_builtin_browser_installed
 from olligi.core.links import (
     CLAUDE_API_KEY_URL,
@@ -53,15 +53,13 @@ from olligi.storage.secrets import (
     GEMINI_API_KEY,
     GOOGLE_OAUTH_CLIENT_JSON,
     GOOGLE_OAUTH_TOKEN_JSON,
-    META_APP_ID,
-    META_APP_SECRET,
-    META_IG_USER_ID,
-    META_LONG_LIVED_TOKEN,
     S3_ACCESS_KEY_ID,
     S3_SECRET_ACCESS_KEY,
 )
-from olligi.ui.icons import make_brand_pixmap, svg_icon, theme_icon_color
+from olligi.ui.icons import make_brand_pixmap, set_themed_icon, svg_icon, theme_icon_color
+from olligi.ui.widgets.flow_layout import FlowLayout
 from olligi.ui.widgets.link_helpers import with_link_buttons
+from olligi.ui.widgets.view_helpers import local_time, reselect_row, scrollable
 from olligi.version import APP_AUTHOR_CREDIT, APP_NAME, APP_REPO, APP_VERSION
 
 DAYS_KO = [
@@ -115,19 +113,117 @@ def _run_drive_oauth(bridge: DriveOAuthBridge, client_json: str) -> None:
         bridge.done.emit(client_json, token_json)
 
 
-def _scrollable(page: QWidget) -> QScrollArea:
-    """탭 내용이 창보다 길어도 눌려 잘리지 않도록 세로 스크롤 영역으로 감싼다."""
-    sa = QScrollArea()
-    sa.setWidgetResizable(True)
-    sa.setFrameShape(QFrame.Shape.NoFrame)
-    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    sa.setWidget(page)
-    page.ensurePolished()
-    sa.setMinimumWidth(page.minimumSizeHint().width() + sa.verticalScrollBar().sizeHint().width())
-    return sa
+class DriveConnectMixin:
+    """설정 화면과 초기 설정 마법사가 함께 쓰는 Google Drive 연결 줄. self.ctx가 필요하다."""
+
+    ctx: AppContext
+
+    def _on_drive_changed(self) -> None:
+        """Drive를 연결하거나 해제한 뒤 호출된다."""
+
+    def _build_drive_row(self) -> QWidget:
+        oauth_row = QWidget()
+        orl = FlowLayout(oauth_row)
+        self.lbl_drive_status = QLabel()
+        self.btn_drive_connect = QPushButton("  Google Drive 연결")
+        self.btn_drive_connect.setObjectName("PrimaryBtn")
+        set_themed_icon(self.btn_drive_connect, "key", "on_primary", 17)
+        self.btn_drive_connect.setToolTip(
+            "다운로드 폴더에서 가장 최근의 client_secret*.json(데스크톱 앱 OAuth 클라이언트)을 자동으로 찾아 "
+            "브라우저에서 Google 로그인 · 허용 후 토큰을 Keyring에 저장합니다."
+        )
+        self.btn_drive_connect.clicked.connect(lambda: self.connect_drive())
+        self.btn_drive_pick = QPushButton("JSON 파일 선택…")
+        self.btn_drive_pick.setObjectName("SecondaryBtn")
+        self.btn_drive_pick.clicked.connect(self._pick_drive_client_json)
+        btn_disconnect = QPushButton("연결 해제")
+        btn_disconnect.setObjectName("SecondaryBtn")
+        btn_disconnect.clicked.connect(self.disconnect_drive)
+        orl.addWidget(self.btn_drive_connect)
+        orl.addWidget(self.btn_drive_pick)
+        orl.addWidget(btn_disconnect)
+        orl.addWidget(self.lbl_drive_status)
+        self._drive_busy = False
+        self._drive_thread: threading.Thread | None = None
+        self._drive_bridge = DriveOAuthBridge()
+        self._drive_bridge.done.connect(self._on_drive_connected)
+        self._drive_bridge.failed.connect(self._on_drive_failed)
+        self._refresh_drive_status()
+        return oauth_row
+
+    def _refresh_drive_status(self, text: str = "") -> None:
+        if not text:
+            text = "연결됨" if self.ctx.secrets.has(GOOGLE_OAUTH_TOKEN_JSON) else "미연결"
+        self.lbl_drive_status.setText(text)
+
+    def _pick_drive_client_json(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Google OAuth 클라이언트 JSON 선택", str(Path.home() / "Downloads"), "JSON (*.json)"
+        )
+        if path:
+            self.connect_drive(Path(path))
+
+    def connect_drive(self, client_path: Path | None = None) -> bool:
+        """클라이언트 JSON(선택 파일 > 다운로드 폴더 최신 파일 > Keyring)으로 Drive OAuth를 시작한다."""
+        if self._drive_busy:
+            return False
+        path = client_path or find_client_secret_json()
+        client_json = None if path else self.ctx.secrets.get(GOOGLE_OAUTH_CLIENT_JSON)
+        if path is None and not client_json:
+            QMessageBox.information(
+                self,
+                "OAuth 클라이언트 JSON 필요",
+                "다운로드 폴더에서 client_secret*.json 파일을 찾지 못했습니다.\n"
+                "Google Cloud 콘솔 → Google 인증 플랫폼 → 클라이언트에서 '데스크톱 앱' 클라이언트를 만들고 "
+                "JSON을 다운로드한 뒤 다시 누르거나 'JSON 파일 선택…'으로 지정해 주세요.",
+            )
+            return False
+        if path is not None:
+            try:
+                client_json = parse_client_config(path.read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeDecodeError) as exc:
+                QMessageBox.warning(self, "파일 읽기 실패", str(exc))
+                return False
+            if not client_json:
+                QMessageBox.warning(
+                    self, "지원하지 않는 JSON", f"{path.name}\n'데스크톱 앱' 유형 OAuth 클라이언트 JSON이 아닙니다."
+                )
+                return False
+        self._set_drive_busy(True)
+        self._refresh_drive_status("브라우저 로그인 대기 중… (최대 5분)")
+        # 로그인 대기 중 앱을 종료해도 강제 종료(QThread 파괴)되지 않도록 데몬 스레드에서 기다린다
+        self._drive_thread = threading.Thread(
+            target=_run_drive_oauth, args=(self._drive_bridge, client_json), daemon=True
+        )
+        self._drive_thread.start()
+        return True
+
+    def _set_drive_busy(self, busy: bool) -> None:
+        self._drive_busy = busy
+        self.btn_drive_connect.setEnabled(not busy)
+        self.btn_drive_pick.setEnabled(not busy)
+
+    def _on_drive_connected(self, client_json: str, token_json: str) -> None:
+        self._set_drive_busy(False)
+        self.ctx.secrets.set(GOOGLE_OAUTH_CLIENT_JSON, client_json)
+        self.ctx.secrets.set(GOOGLE_OAUTH_TOKEN_JSON, token_json)
+        self.ctx.reset_drive_client()
+        self._refresh_drive_status()
+        self._on_drive_changed()
+
+    def _on_drive_failed(self, msg: str) -> None:
+        self._set_drive_busy(False)
+        self._refresh_drive_status()
+        QMessageBox.warning(self, "Google Drive 연결 실패", msg)
+
+    def disconnect_drive(self) -> None:
+        self.ctx.secrets.delete(GOOGLE_OAUTH_TOKEN_JSON)
+        self.ctx.reset_drive_client()
+        self._refresh_drive_status()
+        self._on_drive_changed()
 
 
-class SettingsView(QWidget):
+class SettingsView(DriveConnectMixin, QWidget):
     settings_saved = Signal()
     theme_changed = Signal(str)
     update_check_requested = Signal()
@@ -138,6 +234,9 @@ class SettingsView(QWidget):
         self._install_worker: BrowserInstallWorker | None = None
         self._schedule_times: list[str] = list(ctx.config.schedule.times)
         self._day_buttons: dict[str, QPushButton] = {}
+        self._synced_account: tuple[str, ...] = ()
+        self._synced_profile: AccountProfile | None = None
+        self._shown_account_id = ""  # 개별 설정 칸에 값이 표시된 계정
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 20)
@@ -157,14 +256,18 @@ class SettingsView(QWidget):
         root.addLayout(top)
 
         tabs = QTabWidget()
-        tabs.addTab(_scrollable(self._build_accounts_tab()), "계정 관리 (다중)")
-        tabs.addTab(_scrollable(self._build_schedule_tab()), "업로드 시간 · 큐")
-        tabs.addTab(_scrollable(self._build_media_tab()), "게시물 · 템플릿")
-        tabs.addTab(_scrollable(self._build_ai_tab()), "AI · 캡션")
-        tabs.addTab(_scrollable(self._build_drive_tab()), "Google Drive")
-        tabs.addTab(_scrollable(self._build_integration_tab()), "브라우저 · Meta · GAS · 테마")
-        tabs.addTab(_scrollable(self._build_about_tab()), "정보 · 업데이트")
+        tabs.addTab(scrollable(self._build_accounts_tab()), "계정 관리")
+        tabs.addTab(scrollable(self._build_schedule_tab()), "업로드 시간 · 큐")
+        tabs.addTab(scrollable(self._build_media_tab()), "게시물 · 템플릿")
+        tabs.addTab(scrollable(self._build_ai_tab()), "AI · 캡션")
+        tabs.addTab(scrollable(self._build_drive_tab()), "Google Drive")
+        tabs.addTab(scrollable(self._build_integration_tab()), "브라우저 · Meta · 테마")
+        tabs.addTab(scrollable(self._build_about_tab()), "정보")
         root.addWidget(tabs, 1)
+        self.refresh_accounts()
+
+    def _on_drive_changed(self) -> None:
+        self.settings_saved.emit()
 
     def _build_about_tab(self) -> QWidget:
         w = QWidget()
@@ -186,7 +289,7 @@ class SettingsView(QWidget):
         author = QLabel(APP_AUTHOR_CREDIT)
         author.setStyleSheet("font-size:16px;font-weight:700;")
         author.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        repo = QLabel(f'<a href="{APP_REPO}">{APP_REPO}</a>')
+        repo = QLabel(f'<a href="{APP_REPO}" style="color:#6366f1">{APP_REPO}</a>')
         repo.setOpenExternalLinks(True)
         info.addWidget(t)
         info.addWidget(author)
@@ -224,13 +327,11 @@ class SettingsView(QWidget):
             return
         last = self.ctx.config.updates.last_checked_at
         if last:
-            self.lbl_last_checked.setText(f"마지막 확인: {last[:19].replace('T', ' ')} UTC")
+            self.lbl_last_checked.setText(f"마지막 확인: {local_time(last)}")
         else:
             self.lbl_last_checked.setText("아직 업데이트를 확인하지 않았습니다.")
 
     def _build_accounts_tab(self) -> QWidget:
-        from olligi.ui.wizard.account_connect_dialog import AccountConnectDialog
-
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setSpacing(10)
@@ -238,20 +339,13 @@ class SettingsView(QWidget):
         top = QHBoxLayout()
         info = QLabel("여러 인스타그램 · 메타 계정을 등록하고 활성 계정을 자유롭게 전환할 수 있습니다.")
         info.setObjectName("MutedText")
+        info.setWordWrap(True)
         self.btn_add_acc = QPushButton("  간편 계정 추가")
         self.btn_add_acc.setObjectName("PrimaryBtn")
         self.btn_add_acc.setIcon(svg_icon("user_plus", "#ffffff", 18))
         self.btn_add_acc.setIconSize(QSize(18, 18))
-
-        def _open_connect() -> None:
-            dlg = AccountConnectDialog(self.ctx, parent=self)
-            if dlg.exec():
-                self.refresh_accounts()
-                self.settings_saved.emit()
-
-        self.btn_add_acc.clicked.connect(_open_connect)
-        top.addWidget(info)
-        top.addStretch()
+        self.btn_add_acc.clicked.connect(self._open_account_connect)
+        top.addWidget(info, 1)
         top.addWidget(self.btn_add_acc)
         lay.addLayout(top)
 
@@ -261,11 +355,14 @@ class SettingsView(QWidget):
         self.acc_table = QTableWidget(0, 6)
         self.acc_table.setAlternatingRowColors(True)
         self.acc_table.verticalHeader().setDefaultSectionSize(42)
+        self.acc_table.verticalHeader().setVisible(False)
         self.acc_table.setMinimumHeight(200)
-        self.acc_table.setHorizontalHeaderLabels(["@계정명", "IG User ID", "연결 페이지", "전용 드라이브 폴더", "토큰", "상태"])
+        self.acc_table.setHorizontalHeaderLabels(["@계정명", "IG User ID", "연결 페이지", "전용 폴더", "토큰", "상태"])
         self.acc_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.acc_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        for col in (0, 2):  # 긴 이름이 토큰 · 상태 열을 화면 밖으로 밀어내지 않게 한다
+            self.acc_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
         self.acc_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.acc_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.acc_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.acc_table.itemSelectionChanged.connect(self._on_acc_select)
         lay.addWidget(self.acc_table)
@@ -303,13 +400,11 @@ class SettingsView(QWidget):
         form.addRow("계정 브랜드 톤", self.ed_acc_tone)
         form.addRow("", btn_upd)
         lay.addLayout(form)
-
-        self.refresh_accounts()
+        self._account_btns = (btn_activate, btn_del, btn_upd)
         return w
 
     def refresh_accounts(self) -> None:
-        if not hasattr(self, "acc_table"):
-            return
+        selected_id = self._shown_account_id
         accounts = self.ctx.config.accounts
         active_id = self.ctx.get_active_account().id
         self.acc_table.setRowCount(len(accounts))
@@ -326,7 +421,31 @@ class SettingsView(QWidget):
                 status,
             ]
             for c, v in enumerate(vals):
-                self.acc_table.setItem(r, c, QTableWidgetItem(v))
+                cell = QTableWidgetItem(v)
+                cell.setToolTip(v)
+                self.acc_table.setItem(r, c, cell)
+        reselect_row(self.acc_table, next((r for r, a in enumerate(accounts) if a.id == selected_id), None))
+        self._on_acc_select()
+        self._sync_active_account_fields()
+
+    def _sync_active_account_fields(self) -> None:
+        """활성 계정이나 그 값이 다른 곳에서 바뀌면 입력칸을 맞춘다. 그대로면 저장 전 입력을 지우지 않는다."""
+        acc = self.ctx.get_active_account()
+        creds = self.ctx.get_account_meta_credentials(acc.id)
+        watermark = acc.watermark_text
+        current = (acc.id, acc.username, watermark, creds["ig_user_id"], creds["app_id"])
+        if self._synced_profile is not None and acc is not self._synced_profile:
+            # 계정을 바꾸거나 새로 연결하면 프로필 객체가 바뀐다. 예전에 붙여넣은 값이 저장되지 않게 한다
+            self.ed_meta_token.clear()
+            self.ed_meta_secret.clear()
+        self._synced_profile = acc
+        if current == self._synced_account:
+            return
+        self._synced_account = current
+        self.ed_ig_user.setText(acc.username)
+        self.ed_watermark.setText(watermark)
+        self.ed_meta_ig_id.setText(creds["ig_user_id"])
+        self.ed_meta_app_id.setText(creds["app_id"])
 
     def _selected_account_id(self) -> str | None:
         rows = self.acc_table.selectionModel().selectedRows()
@@ -338,14 +457,17 @@ class SettingsView(QWidget):
         return None
 
     def _on_acc_select(self) -> None:
-        acc_id = self._selected_account_id()
-        acc = self.ctx.config.get_account(acc_id) if acc_id else None
-        if not acc:
+        acc_id = self._selected_account_id() or ""
+        for btn in self._account_btns:
+            btn.setEnabled(bool(acc_id))
+        if acc_id == self._shown_account_id:
             return
-        self.ed_acc_label.setText(acc.label)
-        self.ed_acc_folder.setText(acc.queue_folder_name)
-        self.ed_acc_wm.setText(acc.watermark_text)
-        self.ed_acc_tone.setText(acc.brand_tone)
+        self._shown_account_id = acc_id
+        acc = self.ctx.config.get_account(acc_id)
+        self.ed_acc_label.setText(acc.label if acc else "")
+        self.ed_acc_folder.setText(acc.queue_folder_name if acc else "")
+        self.ed_acc_wm.setText(acc.watermark_text if acc else "")
+        self.ed_acc_tone.setText(acc.brand_tone if acc else "")
 
     def _activate_selected_account(self) -> None:
         acc_id = self._selected_account_id()
@@ -362,8 +484,12 @@ class SettingsView(QWidget):
         if len(self.ctx.config.accounts) <= 1:
             QMessageBox.information(self, "삭제 불가", "최소 1개의 계정은 유지되어야 합니다.")
             return
-        self.ctx.secrets.delete_account_secrets(acc_id)
-        self.ctx.config.remove_account(acc_id)
+        answer = QMessageBox.question(
+            self, "계정 삭제", "이 계정과 저장된 토큰을 삭제할까요?\n다시 쓰려면 계정을 새로 연결해야 합니다."
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.ctx.delete_account(acc_id)
         self.ctx.save_config()
         self.refresh_accounts()
         self.settings_saved.emit()
@@ -402,8 +528,7 @@ class SettingsView(QWidget):
         btn_add_time.clicked.connect(self._add_selected_time)
         btn_del_time = QPushButton("  선택 시간 삭제")
         btn_del_time.setObjectName("DangerBtn")
-        btn_del_time.setIcon(svg_icon("trash", "#b91c1c", 17))
-        btn_del_time.setIconSize(QSize(17, 17))
+        set_themed_icon(btn_del_time, "trash", "danger", 17, self.ctx.config.ui.theme)
         btn_del_time.clicked.connect(self._remove_selected_time)
         add_row.addWidget(QLabel("업로드 시각"))
         add_row.addWidget(self.time_picker)
@@ -428,7 +553,7 @@ class SettingsView(QWidget):
         lay.addLayout(preset_row)
 
         self.time_list = QListWidget()
-        self.time_list.setMaximumHeight(115)
+        self.time_list.setFixedHeight(122)
         lay.addWidget(self.time_list)
         self._refresh_time_list()
 
@@ -491,13 +616,7 @@ class SettingsView(QWidget):
 
     def refresh_icons(self, theme: str = "light") -> None:
         self._refresh_time_list()
-        accent = theme_icon_color(theme, "accent")
-        if hasattr(self, "btn_install_builtin"):
-            self.btn_install_builtin.setIcon(svg_icon("browser", accent, 18))
-        ext_icon = svg_icon("external_link", accent, 15)
-        for btn in self.findChildren(QPushButton):
-            if btn.property("link_url"):
-                btn.setIcon(ext_icon)
+        self.cb_theme.setCurrentIndex(max(0, self.cb_theme.findData(theme)))
 
     def add_time_slot(self, hhmm: str) -> None:
         if hhmm and hhmm not in self._schedule_times:
@@ -540,7 +659,8 @@ class SettingsView(QWidget):
         self.cb_aspect.setCurrentText(tpl.aspect_ratio)
         self.chk_overlay = QCheckBox("텍스트 오버레이 합성")
         self.chk_overlay.setChecked(tpl.enable_text_overlay)
-        self.ed_watermark = QLineEdit(tpl.watermark_text)
+        self.ed_watermark = QLineEdit()
+        self.ed_watermark.setPlaceholderText("비우면 워터마크를 넣지 않음")
         self.sp_opacity = QDoubleSpinBox()
         self.sp_opacity.setRange(0.0, 1.0)
         self.sp_opacity.setSingleStep(0.05)
@@ -551,7 +671,7 @@ class SettingsView(QWidget):
         f.addRow("템플릿 합성 모드", self.cb_compose)
         f.addRow("출력 비율", self.cb_aspect)
         f.addRow("", self.chk_overlay)
-        f.addRow("워터마크 텍스트", self.ed_watermark)
+        f.addRow("워터마크 (활성 계정)", self.ed_watermark)
         f.addRow("워터마크 투명도", self.sp_opacity)
         return w
 
@@ -622,110 +742,8 @@ class SettingsView(QWidget):
         f.addRow("", self.chk_fail_suffix)
         f.addRow("", self.chk_backup_rendered)
 
-        oauth_row = QWidget()
-        orl = QHBoxLayout(oauth_row)
-        orl.setContentsMargins(0, 0, 0, 0)
-        self.lbl_drive_status = QLabel()
-        self.lbl_drive_status.setWordWrap(True)
-        self.btn_drive_connect = QPushButton("  Google Drive 연결")
-        self.btn_drive_connect.setObjectName("PrimaryBtn")
-        self.btn_drive_connect.setIcon(svg_icon("key", "#ffffff", 17))
-        self.btn_drive_connect.setIconSize(QSize(17, 17))
-        self.btn_drive_connect.setToolTip(
-            "다운로드 폴더에서 가장 최근의 client_secret*.json(데스크톱 앱 OAuth 클라이언트)을 자동으로 찾아 "
-            "브라우저에서 Google 로그인 · 허용 후 토큰을 Keyring에 저장합니다."
-        )
-        self.btn_drive_connect.clicked.connect(lambda: self.connect_drive())
-        self.btn_drive_pick = QPushButton("JSON 파일 선택…")
-        self.btn_drive_pick.setObjectName("SecondaryBtn")
-        self.btn_drive_pick.clicked.connect(self._pick_drive_client_json)
-        btn_disconnect = QPushButton("연결 해제")
-        btn_disconnect.setObjectName("SecondaryBtn")
-        btn_disconnect.clicked.connect(self.disconnect_drive)
-        orl.addWidget(self.lbl_drive_status)
-        orl.addStretch()
-        orl.addWidget(self.btn_drive_connect)
-        orl.addWidget(self.btn_drive_pick)
-        orl.addWidget(btn_disconnect)
-        f.insertRow(0, "Google Drive OAuth", oauth_row)
-        self._drive_busy = False
-        self._drive_thread: threading.Thread | None = None
-        self._drive_bridge = DriveOAuthBridge()
-        self._drive_bridge.done.connect(self._on_drive_connected)
-        self._drive_bridge.failed.connect(self._on_drive_failed)
-        self._refresh_drive_status()
+        f.insertRow(0, "Google Drive OAuth", self._build_drive_row())
         return w
-
-    def _refresh_drive_status(self, text: str = "") -> None:
-        if not text:
-            text = "연결됨" if self.ctx.secrets.has(GOOGLE_OAUTH_TOKEN_JSON) else "미연결"
-        self.lbl_drive_status.setText(text)
-
-    def _pick_drive_client_json(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Google OAuth 클라이언트 JSON 선택", str(Path.home() / "Downloads"), "JSON (*.json)"
-        )
-        if path:
-            self.connect_drive(Path(path))
-
-    def connect_drive(self, client_path: Path | None = None) -> bool:
-        """클라이언트 JSON(선택 파일 > 다운로드 폴더 최신 파일 > Keyring)으로 Drive OAuth를 시작한다."""
-        if self._drive_busy:
-            return False
-        path = client_path or find_client_secret_json()
-        client_json = None if path else self.ctx.secrets.get(GOOGLE_OAUTH_CLIENT_JSON)
-        if path is None and not client_json:
-            QMessageBox.information(
-                self,
-                "OAuth 클라이언트 JSON 필요",
-                "다운로드 폴더에서 client_secret*.json 파일을 찾지 못했습니다.\n"
-                "Google Cloud 콘솔 → Google 인증 플랫폼 → 클라이언트에서 '데스크톱 앱' 클라이언트를 만들고 "
-                "JSON을 다운로드한 뒤 다시 누르거나 'JSON 파일 선택…'으로 지정해 주세요.",
-            )
-            return False
-        if path is not None:
-            try:
-                client_json = parse_client_config(path.read_text(encoding="utf-8-sig"))
-            except (OSError, UnicodeDecodeError) as exc:
-                QMessageBox.warning(self, "파일 읽기 실패", str(exc))
-                return False
-            if not client_json:
-                QMessageBox.warning(
-                    self, "지원하지 않는 JSON", f"{path.name}\n'데스크톱 앱' 유형 OAuth 클라이언트 JSON이 아닙니다."
-                )
-                return False
-        self._set_drive_busy(True)
-        self._refresh_drive_status("브라우저 로그인 대기 중… (최대 5분)")
-        # 로그인 대기 중 앱을 종료해도 강제 종료(QThread 파괴)되지 않도록 데몬 스레드에서 기다린다
-        self._drive_thread = threading.Thread(
-            target=_run_drive_oauth, args=(self._drive_bridge, client_json), daemon=True
-        )
-        self._drive_thread.start()
-        return True
-
-    def _set_drive_busy(self, busy: bool) -> None:
-        self._drive_busy = busy
-        self.btn_drive_connect.setEnabled(not busy)
-        self.btn_drive_pick.setEnabled(not busy)
-
-    def _on_drive_connected(self, client_json: str, token_json: str) -> None:
-        self._set_drive_busy(False)
-        self.ctx.secrets.set(GOOGLE_OAUTH_CLIENT_JSON, client_json)
-        self.ctx.secrets.set(GOOGLE_OAUTH_TOKEN_JSON, token_json)
-        self.ctx.reset_drive_client()
-        self._refresh_drive_status()
-        self.settings_saved.emit()
-
-    def _on_drive_failed(self, msg: str) -> None:
-        self._set_drive_busy(False)
-        self._refresh_drive_status()
-        QMessageBox.warning(self, "Google Drive 연결 실패", msg)
-
-    def disconnect_drive(self) -> None:
-        self.ctx.secrets.delete(GOOGLE_OAUTH_TOKEN_JSON)
-        self.ctx.reset_drive_client()
-        self._refresh_drive_status()
-        self.settings_saved.emit()
 
     def _build_integration_tab(self) -> QWidget:
         w = QWidget()
@@ -745,15 +763,13 @@ class SettingsView(QWidget):
         self.lbl_builtin_status = QLabel()
         self.btn_install_builtin = QPushButton("  내장 Chromium 설치/확인")
         self.btn_install_builtin.setObjectName("SecondaryBtn")
-        self.btn_install_builtin.setIcon(svg_icon("browser", "#4f46e5", 18))
-        self.btn_install_builtin.setIconSize(QSize(18, 18))
+        set_themed_icon(self.btn_install_builtin, "browser", "accent", theme=self.ctx.config.ui.theme)
         self.btn_install_builtin.clicked.connect(self._install_builtin)
         btn_open_login = QPushButton("  브라우저 열어 로그인")
-        btn_open_login.setObjectName("ChipBtn")
-        btn_open_login.setIcon(svg_icon("key", "#334155", 17))
-        btn_open_login.setIconSize(QSize(17, 17))
+        btn_open_login.setObjectName("SecondaryBtn")
+        set_themed_icon(btn_open_login, "key", size=17, theme=self.ctx.config.ui.theme)
         btn_open_login.clicked.connect(self._open_browser_login)
-        br_row.addWidget(self.lbl_builtin_status)
+        br_row.addWidget(self.lbl_builtin_status, 0, Qt.AlignmentFlag.AlignVCenter)
         br_row.addStretch()
         br_row.addWidget(self.btn_install_builtin)
         br_row.addWidget(btn_open_login)
@@ -768,12 +784,12 @@ class SettingsView(QWidget):
         self.cb_theme.addItem("다크 스튜디오", "dark")
         self.cb_theme.setCurrentIndex(0 if self.ctx.config.ui.theme == "light" else 1)
 
-        self.ed_ig_user = QLineEdit(self.ctx.config.instagram.target_username)
+        self.ed_ig_user = QLineEdit()
         self.ed_meta_token = QLineEdit()
         self.ed_meta_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.ed_meta_token.setPlaceholderText("Long-Lived Access Token (Keyring 저장)")
-        self.ed_meta_ig_id = QLineEdit(self.ctx.secrets.get(META_IG_USER_ID) or "")
-        self.ed_meta_app_id = QLineEdit(self.ctx.secrets.get(META_APP_ID) or "")
+        self.ed_meta_ig_id = QLineEdit()
+        self.ed_meta_app_id = QLineEdit()
         self.ed_meta_secret = QLineEdit()
         self.ed_meta_secret.setEchoMode(QLineEdit.EchoMode.Password)
         self.ed_meta_secret.setPlaceholderText("Meta App Secret (토큰 갱신용, Keyring 저장)")
@@ -825,8 +841,7 @@ class SettingsView(QWidget):
         er.setContentsMargins(0, 0, 0, 0)
         btn_clip_fill = QPushButton("  클립보드로 한 번에 채우기")
         btn_clip_fill.setObjectName("SecondaryBtn")
-        btn_clip_fill.setIcon(svg_icon("clipboard", theme_icon_color(theme, "accent"), 17))
-        btn_clip_fill.setIconSize(QSize(17, 17))
+        set_themed_icon(btn_clip_fill, "clipboard", "accent", 17, theme)
         btn_clip_fill.setToolTip("토큰 · .env · JSON 텍스트를 복사한 뒤 누르면 토큰 / App ID / App Secret / IG ID 칸을 자동으로 채웁니다.")
         btn_clip_fill.clicked.connect(self._fill_meta_from_clipboard)
         btn_chrome_auto = QPushButton("  Chrome 자동 가져오기")
@@ -834,7 +849,7 @@ class SettingsView(QWidget):
         btn_chrome_auto.setIcon(svg_icon("browser", "#ffffff", 17))
         btn_chrome_auto.setIconSize(QSize(17, 17))
         btn_chrome_auto.setToolTip("Chrome을 직접 조작해 Meta App ID · App Secret · 액세스 토큰을 가져와 계정을 연결합니다.")
-        btn_chrome_auto.clicked.connect(self._open_chrome_auto_connect)
+        btn_chrome_auto.clicked.connect(self._open_account_connect)
         er.addWidget(btn_clip_fill)
         er.addWidget(btn_chrome_auto)
         er.addStretch()
@@ -885,14 +900,17 @@ class SettingsView(QWidget):
             f"채운 항목: {', '.join(filled)}\n'설정 저장'을 누르면 OS Keyring에 안전하게 저장됩니다.",
         )
 
-    def _open_chrome_auto_connect(self) -> None:
+    def reload_wizard_fields(self) -> None:
+        """초기 설정 마법사가 바꾼 값을 입력칸에 반영한다. 그대로 두면 설정 저장이 옛 값으로 되돌린다."""
+        self.ed_gas_url.setText(self.ctx.config.gas.web_app_url)
+        self.cb_chrome_mode.setCurrentIndex(max(0, self.cb_chrome_mode.findData(self.ctx.config.chrome.mode.value)))
+        if not self._drive_busy:
+            self._refresh_drive_status()
+
+    def _open_account_connect(self) -> None:
         from olligi.ui.wizard.account_connect_dialog import AccountConnectDialog
 
-        dlg = AccountConnectDialog(self.ctx, parent=self)
-        if dlg.exec():
-            self.ed_meta_app_id.setText(self.ctx.secrets.get(META_APP_ID) or "")
-            if dlg.added_profiles:
-                self.ed_meta_ig_id.setText(dlg.added_profiles[0].ig_user_id)
+        if AccountConnectDialog(self.ctx, parent=self).exec():
             self.refresh_accounts()
             self.settings_saved.emit()
 
@@ -964,14 +982,21 @@ class SettingsView(QWidget):
         cfg.schedule.queue_sort = QueueSort(self.cb_sort.currentData())
         cfg.schedule.prepare_minutes_before = self.sp_prepare.value()
 
-        cfg.instagram.target_username = self.ed_ig_user.text().strip().lstrip("@") or "eueuruaa"
+        acc = self.ctx.get_active_account()
+        old_name = acc.username
+        acc.username = self.ed_ig_user.text().strip().lstrip("@") or old_name
+        cfg.instagram.target_username = acc.username
         cfg.instagram.reels_enabled = self.chk_reels.isChecked()
         cfg.instagram.over_ten_images_policy = self.cb_over10.currentData()
 
         cfg.template.compose_mode = ComposeMode(self.cb_compose.currentData())
         cfg.template.aspect_ratio = self.cb_aspect.currentText()  # type: ignore[assignment]
         cfg.template.enable_text_overlay = self.chk_overlay.isChecked()
-        cfg.template.watermark_text = self.ed_watermark.text().strip()
+        watermark = self.ed_watermark.text().strip()
+        # 계정명을 그대로 쓰던 워터마크는 바뀐 계정명을 따라간다
+        acc.watermark_text = f"@{acc.username}" if watermark == f"@{old_name}" else watermark
+        if self._shown_account_id == acc.id:
+            self.ed_acc_wm.setText(acc.watermark_text)
         cfg.template.watermark_opacity = float(self.sp_opacity.value())
 
         cfg.ai.text_provider_order = [p.strip() for p in self.ed_text_order.text().split(",") if p.strip()]
@@ -1016,16 +1041,14 @@ class SettingsView(QWidget):
         if self.ed_claude_key.text().strip():
             self.ctx.secrets.set(CLAUDE_API_KEY, self.ed_claude_key.text().strip())
             self.ed_claude_key.clear()
-        if self.ed_meta_token.text().strip():
-            self.ctx.secrets.set(META_LONG_LIVED_TOKEN, self.ed_meta_token.text().strip())
-            self.ed_meta_token.clear()
-        if self.ed_meta_ig_id.text().strip():
-            self.ctx.secrets.set(META_IG_USER_ID, self.ed_meta_ig_id.text().strip())
-        if self.ed_meta_app_id.text().strip():
-            self.ctx.secrets.set(META_APP_ID, self.ed_meta_app_id.text().strip())
-        if self.ed_meta_secret.text().strip():
-            self.ctx.secrets.set(META_APP_SECRET, self.ed_meta_secret.text().strip())
-            self.ed_meta_secret.clear()
+        self.ctx.save_meta_credentials(
+            token=self.ed_meta_token.text(),
+            ig_user_id=self.ed_meta_ig_id.text(),
+            app_id=self.ed_meta_app_id.text(),
+            app_secret=self.ed_meta_secret.text(),
+        )
+        self.ed_meta_token.clear()
+        self.ed_meta_secret.clear()
         if self.ed_gas_secret.text().strip():
             self.ctx.secrets.set(GAS_HMAC_SECRET, self.ed_gas_secret.text().strip())
             self.ed_gas_secret.clear()

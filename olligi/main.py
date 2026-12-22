@@ -6,6 +6,7 @@ import argparse
 import logging
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 from olligi.core.config import get_logs_dir
@@ -147,9 +148,11 @@ def main(argv: list[str] | None = None) -> int:
     win.show()
 
     def _deferred_boot() -> None:
+        ctx.recover_direct_posts()
         ctx.scheduler.start()
         ctx.sync_direct_schedules()
         win.dashboard_view.refresh()
+        threading.Thread(target=ctx.check_tokens, name="token-check", daemon=True).start()
 
     QTimer.singleShot(50, _deferred_boot)
     return app.exec()

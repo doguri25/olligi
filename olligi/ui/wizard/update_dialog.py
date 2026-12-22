@@ -128,7 +128,7 @@ class UpdateDialog(QDialog):
         btn_skip.clicked.connect(self._skip_version)
         btn_web = QPushButton("릴리즈 페이지")
         btn_web.setObjectName("SecondaryBtn")
-        btn_web.setIcon(svg_icon("browser", "#4f46e5", 17))
+        btn_web.setIcon(svg_icon("browser", "#6366f1", 17))
         btn_web.setIconSize(QSize(17, 17))
         btn_web.clicked.connect(lambda: webbrowser.open(info.release_url))
         self.btn_download = QPushButton(

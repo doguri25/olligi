@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from apscheduler.events import EVENT_JOB_MISSED
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
@@ -36,6 +37,7 @@ class CronManager:
         on_prepare_slot: Callable[[str], None] | None = None,
         on_token_check: Callable[[], None] | None = None,
         on_direct_post: Callable[[int], None] | None = None,
+        on_missed: Callable[[str], None] | None = None,
     ) -> None:
         self.config = schedule_config
         self.on_publish_slot = on_publish_slot
@@ -43,6 +45,8 @@ class CronManager:
         self.on_token_check = on_token_check
         self.on_direct_post = on_direct_post
         self._scheduler = BackgroundScheduler()
+        if on_missed:  # PC 절전 등으로 유예 시간을 넘긴 잡은 실행되지 않고 사라진다
+            self._scheduler.add_listener(lambda event: on_missed(event.job_id), EVENT_JOB_MISSED)
         self._started = False
         self.paused = False
 
@@ -76,12 +80,20 @@ class CronManager:
         for job in list(self._scheduler.get_jobs()):
             if not job.id.startswith("direct_post_"):
                 self._scheduler.remove_job(job.id)
-        if not config.enabled:
+        tz = self._tz()
+        if self.on_token_check:
+            self._scheduler.add_job(
+                func=self.on_token_check,
+                trigger=CronTrigger(hour=9, minute=0, timezone=tz),
+                id="daily_token_check",
+                misfire_grace_time=3600,
+                replace_existing=True,
+            )
+
+        days = ",".join(DAY_MAP[d.upper()] for d in config.active_days if d.upper() in DAY_MAP)
+        if not config.enabled or not days:
             logger.info("정기 스케줄러 비활성화 상태입니다.")
             return
-
-        tz = self._tz()
-        days = ",".join(DAY_MAP[d.upper()] for d in config.active_days if d.upper() in DAY_MAP) or "*"
 
         for hhmm in config.times:
             parts = hhmm.strip().split(":")
@@ -112,15 +124,6 @@ class CronManager:
                     misfire_grace_time=300,
                     replace_existing=True,
                 )
-
-        if self.on_token_check:
-            self._scheduler.add_job(
-                func=self.on_token_check,
-                trigger=CronTrigger(hour=9, minute=0, timezone=tz),
-                id="daily_token_check",
-                misfire_grace_time=3600,
-                replace_existing=True,
-            )
 
     def schedule_direct_post(self, post_id: int, run_at: datetime) -> None:
         if not self.on_direct_post:

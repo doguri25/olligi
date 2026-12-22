@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import html
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import QDate, QSize, Qt, QTime, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QPixmap, QShowEvent
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QPainter, QPaintEvent, QPixmap, QShowEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -34,7 +35,7 @@ from PySide6.QtWidgets import (
 
 from olligi.app_context import AppContext
 from olligi.core.caption_rules import extract_hashtags
-from olligi.core.config import TemplateConfig, get_work_dir
+from olligi.core.config import AccountProfile, TemplateConfig, get_work_dir
 from olligi.core.models import (
     CaptionRequest,
     ComposeMode,
@@ -49,6 +50,7 @@ from olligi.ui.icons import svg_icon, svg_pixmap, theme_icon_color
 from olligi.ui.styles import apply_elevation
 from olligi.ui.widgets.account_picker import MacAccountPicker
 from olligi.ui.widgets.flow_layout import FlowLayout
+from olligi.ui.widgets.view_helpers import reselect_row
 
 _PREVIEW_PLACEHOLDER = "사진을 추가하면 인스타그램\n피드 미리보기가 표시됩니다."
 
@@ -84,6 +86,18 @@ class PhotoDropList(QListWidget):
         self.setMaximumHeight(190)
         self.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        if self.count() == 0:
+            painter = QPainter(self.viewport())
+            painter.setOpacity(0.65)
+            painter.setPen(self.palette().color(self.foregroundRole()))
+            painter.drawText(
+                self.viewport().rect(),
+                Qt.AlignmentFlag.AlignCenter,
+                "여기에 사진 · 동영상을 끌어다 놓거나\n아래 '파일 선택'을 누르세요",
+            )
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
@@ -125,6 +139,7 @@ class ComposeView(QWidget):
         self._media_paths: list[Path] = []
         self._template_path: Path | None = None
         self._scheduled_rows: list[dict] = []
+        self._active_account_id = ""
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 20)
@@ -140,11 +155,10 @@ class ComposeView(QWidget):
         sub.setWordWrap(True)
         tbox.addWidget(title)
         tbox.addWidget(sub)
-        header.addLayout(tbox)
-        header.addStretch()
+        header.addLayout(tbox, 1)
         self.lbl_count_badge = QLabel("미디어 0 / 10")
         self.lbl_count_badge.setObjectName("BadgeInfo")
-        header.addWidget(self.lbl_count_badge)
+        header.addWidget(self.lbl_count_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(header)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -233,6 +247,7 @@ class ComposeView(QWidget):
             theme=ctx.config.ui.theme,
         )
         self.cb_account.currentIndexChanged.connect(self._refresh_caption_preview)
+        self.cb_account.currentIndexChanged.connect(lambda _: self.update_preview())  # 워터마크가 계정마다 다르다
         self.cb_mode = QComboBox()
         self.cb_mode.addItem("Mode 1 · PNG 프레임+텍스트", ComposeMode.MODE_1.value)
         self.cb_mode.addItem("Mode 2 · 카드뉴스 레이아웃", ComposeMode.MODE_2.value)
@@ -418,6 +433,8 @@ class ComposeView(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.table.itemSelectionChanged.connect(self._update_row_buttons)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setMinimumHeight(170)
         lc_lay.addWidget(self.table)
@@ -431,6 +448,7 @@ class ComposeView(QWidget):
         btn_del_sel.clicked.connect(self._delete_selected)
         tb_btns.addWidget(btn_pub_sel)
         tb_btns.addWidget(btn_del_sel)
+        self._row_btns = (btn_pub_sel, btn_del_sel)
         tb_btns.addStretch()
         lc_lay.addLayout(tb_btns)
         right_lay.addWidget(list_card, 1)
@@ -570,18 +588,16 @@ class ComposeView(QWidget):
         self.lbl_counter.setText(f"{len(text):,} / 2,200자 · 해시태그 {tags} / 30")
         self._refresh_caption_preview()
 
-    def _selected_account_username(self) -> str:
-        acc_id = self.cb_account.currentData()
-        acc = self.ctx.config.get_account(str(acc_id)) if acc_id else self.ctx.get_active_account()
-        return (acc.username if acc else self.ctx.config.instagram.target_username).lstrip("@")
+    def _selected_account(self) -> AccountProfile:
+        return self.ctx.config.get_account(str(self.cb_account.currentData() or "")) or self.ctx.get_active_account()
 
     def _refresh_caption_preview(self) -> None:
         cap = self.ed_caption.toPlainText().strip() or self.ed_title.text().strip() or "캡션 미리보기…"
         shown = cap[:140] + ("…" if len(cap) > 140 else "")
-        user = self._selected_account_username()
+        user = self._selected_account().username.lstrip("@")
         self.lbl_insta_user.setText(f"@{user}")
         self.lbl_insta_user.setToolTip(f"@{user}")
-        self.lbl_preview_cap.setText(f"<b>@{user}</b> {shown}")
+        self.lbl_preview_cap.setText(f"<b>@{user}</b> {html.escape(shown).replace(chr(10), '<br>')}")
 
     def _request_ai_caption(self) -> None:
         title = self.ed_title.text().strip() or "오늘의 기록"
@@ -618,18 +634,25 @@ class ComposeView(QWidget):
             compose_mode=ComposeMode(self.cb_mode.currentData()),
             aspect_ratio=self.cb_aspect.currentText(),  # type: ignore[arg-type]
             enable_text_overlay=self.ctx.config.template.enable_text_overlay,
-            watermark_text=self.ctx.config.template.watermark_text,
+            watermark_text=self._selected_account().watermark_text,
             watermark_position=self.ctx.config.template.watermark_position,
             watermark_opacity=self.ctx.config.template.watermark_opacity,
             custom_font_path=self.ctx.config.template.custom_font_path,
         )
-        assets = render_post_images(
-            [imgs[0]],
-            tpl,
-            out_dir,
-            self.ed_title.text().strip(),
-            cfg,
-        )
+        try:
+            assets = render_post_images(
+                [imgs[0]],
+                tpl,
+                out_dir,
+                self.ed_title.text().strip(),
+                cfg,
+            )
+        except Exception as exc:
+            self.preview_img.clear()
+            self.preview_img.setText("미리보기를 만들 수 없습니다.\n사진 파일이 손상되지 않았는지 확인해 주세요.")
+            self.preview_img.setToolTip(str(exc))
+            self.lbl_insta_meta.setText("미리보기 오류")
+            return
         if assets:
             pix = QPixmap(str(assets[0].rendered_path))
             self.preview_img.setPixmap(
@@ -642,15 +665,15 @@ class ComposeView(QWidget):
             kind = "CAROUSEL" if len(imgs) >= 2 else "IMAGE"
             self.lbl_insta_meta.setText(f"{kind} · {len(imgs)}장")
 
+    def _scheduled_datetime(self) -> datetime:
+        d, t = self.date_edit.date(), self.time_edit.time()
+        return datetime(d.year(), d.month(), d.day(), t.hour(), t.minute(), tzinfo=self._tz())
+
     def create_post_record(self, publish_now: bool = False) -> int | None:
         """현재 입력 폼으로부터 DB에 직접 예약 레코드를 생성한다 (테스트 가능하도록 팝업 분리)."""
         if not self._media_paths:
             return None
-        d = self.date_edit.date()
-        t = self.time_edit.time()
-        sched_dt = datetime(d.year(), d.month(), d.day(), t.hour(), t.minute(), tzinfo=self._tz())
-        if publish_now:
-            sched_dt = datetime.now(self._tz())
+        sched_dt = datetime.now(self._tz()) if publish_now else self._scheduled_datetime()
 
         title = self.ed_title.text().strip() or f"예약_{sched_dt.strftime('%m%d_%H%M')}"
         post_key = f"dp_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
@@ -679,7 +702,8 @@ class ComposeView(QWidget):
             headline_text=self.ed_title.text().strip(),
             scheduled_at=sched_dt.isoformat(),
             sync_to_drive=self.chk_sync_drive.isChecked(),
-            status=DirectPostStatus.SCHEDULED.value,
+            # 바로 게시할 건을 예약으로 저장하면 스케줄러도 같은 글을 동시에 올린다
+            status=(DirectPostStatus.DRAFT if publish_now else DirectPostStatus.SCHEDULED).value,
         )
         if not publish_now:
             self.ctx.scheduler.schedule_direct_post(post_id, sched_dt)
@@ -690,6 +714,20 @@ class ComposeView(QWidget):
     def _submit(self, publish_now: bool) -> None:
         if not self._media_paths:
             QMessageBox.information(self, "미디어 필요", "업로드할 사진 또는 동영상을 1개 이상 추가해 주세요.")
+            return
+        if any(p.suffix.lower() in VIDEO_EXTENSIONS for p in self._media_paths):
+            if not self.ctx.config.instagram.reels_enabled:
+                QMessageBox.warning(
+                    self, "릴스 꺼짐", "동영상을 올리려면 설정 → 게시물 · 템플릿에서 '릴스 업로드 허용'을 켜 주세요."
+                )
+                return
+            if len(self._media_paths) > 1:
+                QMessageBox.warning(
+                    self, "동영상은 하나만", "릴스는 동영상 1개만 올릴 수 있습니다. 다른 사진 · 동영상을 빼 주세요."
+                )
+                return
+        if not publish_now and self._scheduled_datetime() <= datetime.now(self._tz()):
+            QMessageBox.warning(self, "지난 시각", "예약 시각이 이미 지났습니다. 앞으로의 날짜와 시각을 골라 주세요.")
             return
         post_id = self.create_post_record(publish_now=publish_now)
         if post_id is None:
@@ -708,9 +746,14 @@ class ComposeView(QWidget):
             self.clear_media()
 
     def _sync_account_combo(self) -> None:
-        prev = self.cb_account.currentData() or self.ctx.get_active_account().id
+        active_id = self.ctx.get_active_account().id
+        prev = self.cb_account.currentData() or active_id
+        if active_id != self._active_account_id:  # 사이드바에서 계정을 바꾸면 작성 계정도 따라간다
+            self._active_account_id = prev = active_id
         self.cb_account.blockSignals(True)
         self.cb_account.clear()
+        if self.ctx.config.get_account(prev) is None:
+            prev = active_id  # 고른 계정이 삭제됐다
         sel = 0
         for idx, acc in enumerate(self.ctx.config.accounts):
             self.cb_account.addItem(
@@ -727,6 +770,7 @@ class ComposeView(QWidget):
     def refresh(self) -> None:
         self._sync_account_combo()
         self._refresh_caption_preview()
+        selected_id = self._selected_post_id()
         self._scheduled_rows = self.ctx.direct_repo.list_posts(limit=100)
         self.table.setRowCount(len(self._scheduled_rows))
         for r, row in enumerate(self._scheduled_rows):
@@ -734,26 +778,34 @@ class ComposeView(QWidget):
             if when[:4] == str(datetime.now().year):
                 when = when[5:]  # 좁은 목록에서 제목 칸을 넓히려고 올해 연도는 생략
             acc = self.ctx.config.get_account(str(row.get("account_id") or "default"))
-            title_cell = f"@{acc.username} · {row.get('title', '')}" if acc else row.get("title", "")
+            title_cell = f"{row.get('title', '')} · @{acc.username}" if acc else row.get("title", "")
             mtype, status = str(row.get("media_type", "")), str(row.get("status", ""))
             vals = [when, title_cell, _TYPE_LABELS.get(mtype, mtype), _STATUS_LABELS.get(status, status)]
+            error = str(row.get("last_error") or "") if status == DirectPostStatus.FAILED.value else ""
             for c, v in enumerate(vals):
                 cell = QTableWidgetItem(str(v))
-                cell.setToolTip(str(v))
+                cell.setToolTip(error or str(v))
                 self.table.setItem(r, c, cell)
+        reselect_row(self.table, next((r for r, p in enumerate(self._scheduled_rows) if p["id"] == selected_id), None))
+        self._update_row_buttons()
+
+    def _selected_post_id(self) -> int | None:
+        rows = self.table.selectionModel().selectedRows()
+        return int(self._scheduled_rows[rows[0].row()]["id"]) if rows else None
+
+    def _update_row_buttons(self) -> None:
+        for btn in self._row_btns:
+            btn.setEnabled(self._selected_post_id() is not None)
 
     def _publish_selected(self) -> None:
-        rows = self.table.selectionModel().selectedRows()
-        if not rows:
-            return
-        post_id = int(self._scheduled_rows[rows[0].row()]["id"])
-        self.publish_direct_requested.emit(post_id, False)
+        post_id = self._selected_post_id()
+        if post_id is not None:
+            self.publish_direct_requested.emit(post_id, False)
 
     def _delete_selected(self) -> None:
-        rows = self.table.selectionModel().selectedRows()
-        if not rows:
+        post_id = self._selected_post_id()
+        if post_id is None:
             return
-        post_id = int(self._scheduled_rows[rows[0].row()]["id"])
         self.ctx.scheduler.cancel_direct_post(post_id)
         self.ctx.direct_repo.delete(post_id)
         self.schedules_changed.emit()

@@ -14,11 +14,11 @@ from PySide6.QtWidgets import (
 )
 
 from olligi.app_context import AppContext
+from olligi.core.config import TOKEN_NEVER_EXPIRES
 from olligi.storage.secrets import (
     CLAUDE_API_KEY,
     GEMINI_API_KEY,
     GOOGLE_OAUTH_TOKEN_JSON,
-    META_LONG_LIVED_TOKEN,
 )
 from olligi.ui.icons import svg_icon, theme_icon_color
 from olligi.ui.styles import apply_elevation
@@ -52,13 +52,14 @@ def _status_row(title: str) -> tuple[QHBoxLayout, QLabel, QLabel]:
     lbl_name.setStyleSheet("font-weight:700;min-width:175px;font-size:15px;")
     lbl_detail = QLabel("")
     lbl_detail.setObjectName("MutedText")
+    lbl_detail.setWordWrap(True)
     lbl_detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     badge = QLabel("-")
     badge.setObjectName("BadgeInfo")
     badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
     row.addWidget(lbl_name)
     row.addWidget(lbl_detail, 1)
-    row.addWidget(badge)
+    row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
     return row, lbl_detail, badge
 
 
@@ -99,10 +100,10 @@ class DashboardView(QWidget):
         self.lbl_hero_title.setObjectName("HeroTitle")
         self.sub_label = QLabel("")
         self.sub_label.setObjectName("HeroSub")
+        self.sub_label.setWordWrap(True)
         t_box.addWidget(self.lbl_hero_title)
         t_box.addWidget(self.sub_label)
-        hero_top.addLayout(t_box)
-        hero_top.addStretch()
+        hero_top.addLayout(t_box, 1)
 
         self.lbl_hero_next = QLabel("다음 예약 확인 중")
         self.lbl_hero_next.setStyleSheet(
@@ -195,9 +196,9 @@ class DashboardView(QWidget):
 
     def refresh(self) -> None:
         cfg = self.ctx.config
+        times = ", ".join(cfg.schedule.times) if cfg.schedule.enabled else ""
         self.sub_label.setText(
-            f"@{cfg.instagram.target_username} · 정기 예약: {', '.join(cfg.schedule.times) or '없음'} "
-            f"({cfg.schedule.timezone}) · 합성: {cfg.template.compose_mode.value}"
+            f"@{cfg.instagram.target_username} · 정기 예약: {f'{times} ({cfg.schedule.timezone})' if times else '없음'}"
         )
         nxt = self.ctx.scheduler.next_run_time()
         next_str = nxt.strftime("%m/%d %H:%M") if nxt else ("일시정지" if self.ctx.scheduler.paused else "비활성")
@@ -211,20 +212,31 @@ class DashboardView(QWidget):
         self.lbl_done.setText(str(total_done))
 
         has_drive = self.ctx.secrets.has(GOOGLE_OAUTH_TOKEN_JSON)
-        if has_drive:
+        if has_drive and self.ctx.drive_auth_failed:
+            self.lbl_drive.setText("Google 로그인이 만료되었습니다. 설정 → Google Drive에서 다시 연결해 주세요.")
+            _set_badge(self.bdg_drive, "다시 연결 필요", "err")
+        elif has_drive:
             self.lbl_drive.setText(f"대기열: {cfg.drive.queue_folder_name} / 템플릿: {cfg.drive.templates_folder_name}")
             _set_badge(self.bdg_drive, "연결됨", "ok")
         else:
             self.lbl_drive.setText(f"폴더 설정: {cfg.drive.queue_folder_name} (OAuth 미인증)")
             _set_badge(self.bdg_drive, "설정 필요", "warn")
 
-        has_meta = self.ctx.secrets.has(META_LONG_LIVED_TOKEN) or bool(self.ctx.get_account_meta_credentials()["access_token"])
-        if has_meta:
-            self.lbl_meta.setText(f"@{cfg.instagram.target_username} 장기 토큰 Keyring 저장 완료")
-            _set_badge(self.bdg_meta, "연결됨", "ok")
-        else:
-            self.lbl_meta.setText(f"@{cfg.instagram.target_username} 액세스 토큰 미등록")
+        acc = self.ctx.get_active_account()
+        days = self.ctx.token_days_left(acc)
+        if not self.ctx.get_account_meta_credentials()["access_token"]:
+            self.lbl_meta.setText(f"@{acc.username} 액세스 토큰 미등록")
             _set_badge(self.bdg_meta, "설정 필요", "warn")
+        elif days is not None and days < 0:
+            self.lbl_meta.setText(f"@{acc.username} 토큰이 만료되었습니다. 계정을 다시 연결해 주세요.")
+            _set_badge(self.bdg_meta, "만료됨", "err")
+        elif days is not None:
+            self.lbl_meta.setText(f"@{acc.username} 토큰 {days}일 남음")
+            _set_badge(self.bdg_meta, "곧 만료" if days < 7 else "연결됨", "warn" if days < 7 else "ok")
+        else:
+            never = acc.token_expires_at == TOKEN_NEVER_EXPIRES
+            self.lbl_meta.setText(f"@{acc.username} {'만료되지 않는 토큰 사용 중' if never else '토큰 저장됨'}")
+            _set_badge(self.bdg_meta, "연결됨", "ok")
 
         if cfg.gas.web_app_url:
             self.lbl_gas.setText("PC 오프라인 시 15분 백업 트리거 연동됨")
@@ -239,11 +251,11 @@ class DashboardView(QWidget):
         if self.ctx.secrets.has(CLAUDE_API_KEY):
             ai_modes.append("Claude API")
         if ai_modes:
-            self.lbl_ai.setText(f"API 우선 ({', '.join(ai_modes)}) → 실패 시 브라우저 웹 Fallback")
+            self.lbl_ai.setText(f"API 우선 ({', '.join(ai_modes)}) → 실패하면 브라우저 웹으로 전환")
             _set_badge(self.bdg_ai, "API 활성", "ok")
         else:
             self.lbl_ai.setText("API 키 없음 → 브라우저 웹(Gemini/Claude) 자동 전환")
-            _set_badge(self.bdg_ai, "웹 Fallback", "info")
+            _set_badge(self.bdg_ai, "웹 사용", "info")
 
         engine = self.ctx.chrome.active_engine_label()
         if self.ctx.chrome.is_browser_ready(check_cdp=False):

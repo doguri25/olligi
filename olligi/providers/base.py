@@ -8,6 +8,12 @@ from typing import Protocol
 from olligi.core.models import CaptionRequest, CaptionResult
 
 
+PUBLISH_UNKNOWN = "PUBLISH_UNKNOWN"
+PUBLISH_UNKNOWN_MESSAGE = (
+    "게시 결과를 확인하지 못했습니다. 인스타그램에 올라갔는지 확인하고, 올라가지 않았을 때만 다시 올려 주세요."
+)
+
+
 class OlligiError(Exception):
     """올리기도우미 기본 예외."""
 
